@@ -1,0 +1,104 @@
+import { NextRequest, NextResponse } from "next/server";
+import { auth } from "@/lib/auth";
+import { db } from "@/db";
+import { media, dupOverrides } from "@/db/schema";
+import { eq, isNotNull, isNull, and, asc, sql } from "drizzle-orm";
+import { choosePrimary, DupMember } from "@/lib/dedup";
+
+export const runtime = "nodejs";
+
+export async function GET(req: NextRequest) {
+  const session = await auth.api.getSession({ headers: req.headers });
+  if (!session) return new NextResponse("unauthorized", { status: 401 });
+
+  const rows = await db
+    .select()
+    .from(media)
+    .where(and(isNotNull(media.dupGroup), isNull(media.deletedAt)))
+    .orderBy(asc(media.dupGroup), asc(media.takenAt));
+
+  const groups = new Map<string, typeof rows>();
+  for (const r of rows) {
+    const g = r.dupGroup!;
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g)!.push(r);
+  }
+
+  const result = [...groups.entries()].map(([groupId, members]) => {
+    const primary = choosePrimary(members as unknown as DupMember[]);
+    return {
+      groupId,
+      primaryId: members.find((m) => m.isPrimary)?.id ?? primary?.id,
+      members: members.map((m) => ({
+        id: m.id,
+        path: m.path,
+        source: m.source,
+        kind: m.kind,
+        width: m.width,
+        height: m.height,
+        size: m.size,
+        takenAt: m.takenAt,
+        isEdited: m.isEdited,
+        isPrimary: m.isPrimary,
+      })),
+    };
+  });
+
+  return NextResponse.json({ groups: result });
+}
+
+export async function POST(req: NextRequest) {
+  const session = await auth.api.getSession({ headers: req.headers });
+  if (!session) return new NextResponse("unauthorized", { status: 401 });
+  const { mediaId, decision } = await req.json();
+  if (!mediaId || !["primary", "not_duplicate"].includes(decision)) {
+    return new NextResponse("bad body", { status: 400 });
+  }
+
+  await db
+    .insert(dupOverrides)
+    .values({ mediaId, decision })
+    .onConflictDoUpdate({ target: dupOverrides.mediaId, set: { decision } });
+
+  const rows = await db.select().from(media).where(eq(media.id, mediaId)).limit(1);
+  if (rows.length === 0) return new NextResponse("not found", { status: 404 });
+  const m = rows[0];
+
+  if (decision === "not_duplicate") {
+    // ungroup this media entirely
+    const groupId = m.dupGroup;
+    await db.update(media).set({ dupGroup: null, isPrimary: true }).where(eq(media.id, mediaId));
+    if (groupId) {
+      // recompute remaining members
+      const remaining = await db
+        .select()
+        .from(media)
+        .where(and(eq(media.dupGroup, groupId), isNull(media.deletedAt)));
+      if (remaining.length < 2) {
+        for (const r of remaining) {
+          await db.update(media).set({ dupGroup: null, isPrimary: true }).where(eq(media.id, r.id));
+        }
+      } else {
+        const primary = choosePrimary(remaining as unknown as DupMember[]);
+        for (const r of remaining) {
+          await db
+            .update(media)
+            .set({ isPrimary: r.id === primary?.id })
+            .where(eq(media.id, r.id));
+        }
+      }
+    }
+  } else {
+    // force this media as primary of its group
+    if (m.dupGroup) {
+      await db
+        .update(media)
+        .set({ isPrimary: sql`${media.id} = ${mediaId}` })
+        .where(eq(media.dupGroup, m.dupGroup));
+    } else {
+      await db.update(media).set({ isPrimary: true }).where(eq(media.id, mediaId));
+    }
+  }
+
+  return NextResponse.json({ ok: true });
+}

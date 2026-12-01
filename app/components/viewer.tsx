@@ -1,0 +1,207 @@
+"use client";
+import { useEffect, useState, useCallback, useRef } from "react";
+import { useRouter } from "next/navigation";
+import {
+  IconX, IconChevronLeft, IconChevronRight, IconInfoCircle,
+  IconDownload, IconMapPin, IconLibraryPlus,
+} from "@tabler/icons-react";
+import { dayLabel, formatDuration, formatSize, SOURCE_LABELS } from "@/lib/format";
+import { AlbumPicker } from "./albumPicker";
+
+type MediaInfo = {
+  id: string;
+  kind: "photo" | "video";
+  takenAt: string;
+  width: number | null;
+  height: number | null;
+  size: number;
+  durationMs: number | null;
+  camera: string | null;
+  lat: number | null;
+  lon: number | null;
+  description: string | null;
+  source: string;
+  path: string;
+};
+
+export function Viewer({
+  id,
+  shareToken,
+  backHref,
+}: {
+  id: string;
+  shareToken?: string;
+  backHref: string;
+}) {
+  const router = useRouter();
+  const [info, setInfo] = useState<{
+    media: MediaInfo;
+    prevId: string | null;
+    nextId: string | null;
+    albums: { id: string; title: string }[];
+  } | null>(null);
+  const [showInfo, setShowInfo] = useState(false);
+  const [showAlbumPicker, setShowAlbumPicker] = useState(false);
+  const touchX = useRef<number | null>(null);
+
+  const q = shareToken ? `?s=${shareToken}` : "";
+  const mediaHref = useCallback(
+    (mid: string) =>
+      shareToken ? `/s/${shareToken}/media/${mid}` : `/media/${mid}`,
+    [shareToken],
+  );
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setInfo(null);
+    fetch(`/api/media-info?id=${id}${shareToken ? `&s=${shareToken}` : ""}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then(setInfo);
+  }, [id, shareToken]);
+
+  const nav = useCallback(
+    (target: string | null) => {
+      if (target) router.push(mediaHref(target));
+    },
+    [router, mediaHref],
+  );
+
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (!info) return;
+      if (e.key === "ArrowLeft") nav(info.prevId);
+      if (e.key === "ArrowRight") nav(info.nextId);
+      if (e.key === "Escape") router.push(backHref);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [info, nav, router, backHref]);
+
+  const m = info?.media;
+
+  return (
+    <div
+      className="fixed inset-0 z-40 flex flex-col bg-black"
+      onTouchStart={(e) => {
+        touchX.current = e.touches[0].clientX;
+      }}
+      onTouchEnd={(e) => {
+        if (touchX.current === null || !info) return;
+        const dx = e.changedTouches[0].clientX - touchX.current;
+        if (Math.abs(dx) > 60) {
+          nav(dx > 0 ? info.prevId : info.nextId);
+        }
+        touchX.current = null;
+      }}
+    >
+      <div className="flex items-center gap-1 p-2 text-white">
+        <button aria-label="Fermer" onClick={() => router.push(backHref)} className="rounded-lg p-2 hover:bg-white/10">
+          <IconX size={22} />
+        </button>
+        <div className="ml-auto flex items-center">
+          {!shareToken && (
+            <button aria-label="Ajouter à un album" onClick={() => setShowAlbumPicker(true)} className="rounded-lg p-2 hover:bg-white/10">
+              <IconLibraryPlus size={22} />
+            </button>
+          )}
+          <a
+            aria-label="Télécharger"
+            href={`/api/media/${id}/original${q ? q + "&" : "?"}download=1`}
+            className="rounded-lg p-2 hover:bg-white/10"
+          >
+            <IconDownload size={22} />
+          </a>
+          <button aria-label="Informations" onClick={() => setShowInfo((v) => !v)} className="rounded-lg p-2 hover:bg-white/10">
+            <IconInfoCircle size={22} />
+          </button>
+        </div>
+      </div>
+
+      <div className="relative flex min-h-0 flex-1 items-center justify-center">
+        {m?.kind === "video" ? (
+          <video
+            key={id}
+            controls
+            autoPlay
+            className="max-h-full max-w-full"
+            src={`/api/media/${id}/original${q}`}
+          />
+        ) : (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            key={id}
+            src={`/api/media/${id}/lg${q}`}
+            alt=""
+            className="max-h-full max-w-full object-contain"
+          />
+        )}
+        {info?.prevId && (
+          <button
+            aria-label="Précédent"
+            onClick={() => nav(info.prevId)}
+            className="absolute left-2 top-1/2 -translate-y-1/2 rounded-full bg-black/50 p-2 text-white hover:bg-black/80"
+          >
+            <IconChevronLeft size={24} />
+          </button>
+        )}
+        {info?.nextId && (
+          <button
+            aria-label="Suivant"
+            onClick={() => nav(info.nextId)}
+            className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full bg-black/50 p-2 text-white hover:bg-black/80"
+          >
+            <IconChevronRight size={24} />
+          </button>
+        )}
+      </div>
+
+      {showInfo && m && (
+        <div className="absolute inset-x-0 bottom-0 max-h-[60%] overflow-y-auto bg-black/85 p-4 text-sm text-gray-200 backdrop-blur sm:left-auto sm:w-80 sm:rounded-tl-2xl">
+          <dl className="space-y-2">
+            <div><dt className="text-gray-500">Date</dt><dd>{dayLabel(new Date(m.takenAt))}</dd></div>
+            <div><dt className="text-gray-500">Source</dt><dd>{SOURCE_LABELS[m.source] ?? m.source}</dd></div>
+            {m.width && m.height && (
+              <div><dt className="text-gray-500">Dimensions</dt><dd>{m.width} × {m.height}</dd></div>
+            )}
+            <div><dt className="text-gray-500">Taille</dt><dd>{formatSize(m.size)}</dd></div>
+            {m.durationMs != null && (
+              <div><dt className="text-gray-500">Durée</dt><dd>{formatDuration(m.durationMs)}</dd></div>
+            )}
+            {m.camera && <div><dt className="text-gray-500">Appareil</dt><dd>{m.camera}</dd></div>}
+            {m.lat != null && m.lon != null && (
+              <div>
+                <dt className="text-gray-500">Position</dt>
+                <dd>
+                  <a
+                    className="flex items-center gap-1 text-primary underline"
+                    href={`https://www.openstreetmap.org/?mlat=${m.lat}&mlon=${m.lon}#map=15/${m.lat}/${m.lon}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    <IconMapPin size={14} /> Voir sur OpenStreetMap
+                  </a>
+                </dd>
+              </div>
+            )}
+            {m.description && <div><dt className="text-gray-500">Description</dt><dd>{m.description}</dd></div>}
+            {info!.albums.length > 0 && (
+              <div>
+                <dt className="text-gray-500">Albums</dt>
+                <dd>{info!.albums.map((a) => a.title).join(", ")}</dd>
+              </div>
+            )}
+            <div><dt className="text-gray-500">Fichier</dt><dd className="break-all text-xs">{m.path}</dd></div>
+          </dl>
+        </div>
+      )}
+
+      {showAlbumPicker && (
+        <AlbumPicker
+          mediaIds={[id]}
+          onDone={() => setShowAlbumPicker(false)}
+          onClose={() => setShowAlbumPicker(false)}
+        />
+      )}
+    </div>
+  );
+}
