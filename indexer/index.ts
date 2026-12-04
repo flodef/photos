@@ -2,6 +2,7 @@ import { db } from "../db";
 import { media, albums, albumMedia, dupOverrides } from "../db/schema";
 import { eq, isNull, inArray, sql } from "drizzle-orm";
 import { choosePrimary, hammingDistance } from "../lib/dedup";
+import { computeDeletions, WalkedRoot } from "./softdelete";
 import * as fs from "fs";
 import * as path from "path";
 import { createHash } from "crypto";
@@ -464,7 +465,12 @@ async function processFile(
   try {
     const existing = await withRetry(() =>
       db
-        .select({ id: media.id, size: media.size, mtime: media.mtime })
+        .select({
+          id: media.id,
+          size: media.size,
+          mtime: media.mtime,
+          deletedAt: media.deletedAt,
+        })
         .from(media)
         .where(eq(media.path, f.boxPath))
         .limit(1),
@@ -472,8 +478,12 @@ async function processFile(
     if (
       existing.length > 0 &&
       existing[0].size === f.size &&
-      existing[0].mtime.getTime() === f.mtime.getTime()
+      existing[0].mtime.getTime() === f.mtime.getTime() &&
+      existing[0].deletedAt === null
     ) {
+      // unchanged and not soft-deleted — nothing to do.
+      // (a soft-deleted row always falls through to full reprocessing,
+      // which clears deletedAt and regenerates thumbs)
       return { status: "skipped", id: existing[0].id };
     }
 
@@ -888,6 +898,7 @@ async function main() {
   log("indexer starting");
 
   const found: FoundFile[] = [];
+  const walkedRoots: WalkedRoot[] = [];
   let takeoutCount = 0;
   for (const root of ROOTS) {
     if (sourceFilter && !sourceFilter.has(root.source)) continue;
@@ -895,6 +906,12 @@ async function main() {
       log(`root missing, skipping: ${root.local}`);
       continue;
     }
+    walkedRoots.push({
+      prefix: root.prefix,
+      limited:
+        sourceFilter !== null ||
+        (takeoutLimit !== null && root.source === "takeout"),
+    });
     for (const file of walk(root.local)) {
       const ext = path.extname(file).toLowerCase();
       let kind: "photo" | "video" | null = null;
@@ -944,28 +961,21 @@ async function main() {
   await Promise.all(Array.from({ length: CONCURRENCY }, worker));
   log(`scan done: inserted ${inserted}, skipped ${skipped}, errors ${errors}`);
 
-  // soft-delete files gone locally (per scanned source)
+  // soft-delete files gone locally — only under roots that were fully walked
   const foundPaths = new Set(found.map((f) => f.boxPath));
-  const scannedSources = sourceFilter
-    ? [...sourceFilter]
-    : ["phone", "whatsapp", "telegram", "takeout"];
   const dbRows = await db
     .select({ id: media.id, path: media.path, source: media.source })
     .from(media)
     .where(isNull(media.deletedAt));
+  const plan = computeDeletions(dbRows, walkedRoots, foundPaths);
+  for (const w of plan.warnings) log(w);
   let deleted = 0;
-  const missingIds: string[] = [];
-  for (const row of dbRows) {
-    if (!scannedSources.includes(row.source)) continue;
-    if (!foundPaths.has(row.path)) {
-      missingIds.push(row.id);
-    }
-  }
+  const missingIds = plan.toDelete;
   if (missingIds.length > 0) {
     for (let i = 0; i < missingIds.length; i += 100) {
       await db
         .update(media)
-        .set({ deletedAt: new Date() })
+        .set({ deletedAt: new Date(), hasThumbs: false })
         .where(inArray(media.id, missingIds.slice(i, i + 100)));
     }
     deleted = missingIds.length;
