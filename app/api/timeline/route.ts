@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { db } from "@/db";
 import { media } from "@/db/schema";
-import { and, eq, isNull, lt, desc, inArray, SQL } from "drizzle-orm";
+import { and, eq, isNull, desc, or, sql, SQL } from "drizzle-orm";
 
 export const runtime = "nodejs";
 
@@ -23,7 +23,18 @@ export async function GET(req: NextRequest) {
     conds.push(eq(media.source, source as never));
   }
   if (cursor) {
-    conds.push(lt(media.takenAt, new Date(cursor)));
+    // composite keyset cursor "<iso>|<id>" — media sharing the exact same
+    // takenAt across a page boundary must not be skipped
+    const sep = cursor.lastIndexOf("|");
+    if (sep === -1) return new NextResponse("bad cursor", { status: 400 });
+    const cTime = new Date(cursor.slice(0, sep));
+    const cId = cursor.slice(sep + 1);
+    conds.push(
+      or(
+        sql`${media.takenAt} < ${cTime}`,
+        and(sql`${media.takenAt} = ${cTime}`, sql`${media.id} < ${cId}`),
+      )!,
+    );
   }
 
   const rows = await db
@@ -37,13 +48,14 @@ export async function GET(req: NextRequest) {
     })
     .from(media)
     .where(and(...conds))
-    .orderBy(desc(media.takenAt))
+    .orderBy(desc(media.takenAt), desc(media.id))
     .limit(limit + 1);
 
   const hasMore = rows.length > limit;
   const page = rows.slice(0, limit);
+  const last = page[page.length - 1];
   const nextCursor = hasMore
-    ? page[page.length - 1].takenAt.toISOString()
+    ? `${last.takenAt.toISOString()}|${last.id}`
     : null;
 
   return NextResponse.json({ items: page, nextCursor });
