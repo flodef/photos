@@ -1,7 +1,12 @@
 "use client";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { IconPhoto, IconAlbum, IconCopy, IconLogout } from "@tabler/icons-react";
+import {
+  IconPhoto,
+  IconAlbum,
+  IconCopy,
+  IconLogout,
+} from "@tabler/icons-react";
 import { authClient } from "@/lib/auth-client";
 
 export function AppHeader() {
@@ -22,7 +27,9 @@ export function AppHeader() {
           key={l.href}
           href={l.href}
           className={`flex items-center gap-1 rounded-lg px-2 py-1.5 text-sm transition ${
-            pathname === l.href ? "bg-surface-3 text-white" : "text-gray-400 hover:text-gray-200"
+            pathname === l.href
+              ? "bg-surface-3 text-white"
+              : "text-gray-400 hover:text-gray-200"
           }`}
         >
           <l.icon size={16} />

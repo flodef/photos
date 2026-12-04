@@ -11,7 +11,7 @@ const SOURCES = [
   { key: "phone", label: "Appareil" },
   { key: "whatsapp", label: "WhatsApp" },
   { key: "telegram", label: "Telegram" },
-  { key: "takeout", label: "Google" },
+  { key: "takeout", label: "Archives" },
 ];
 
 type Item = GridMedia & { takenAt: string };
@@ -109,8 +109,13 @@ export function TimelineClient() {
         ))}
         {count > 0 && (
           <div className="ml-auto flex items-center gap-2">
-            <span className="text-sm text-gray-400">{count} sélectionnée(s)</span>
-            <Button variant="secondary" onClick={() => setShowAlbumPicker(true)}>
+            <span className="text-sm text-gray-400">
+              {count} sélectionnée(s)
+            </span>
+            <Button
+              variant="secondary"
+              onClick={() => setShowAlbumPicker(true)}
+            >
               Ajouter à un album
             </Button>
             <Button variant="secondary" onClick={clear}>
@@ -151,7 +156,8 @@ export function TimelineClient() {
       )}
       {done && items.length === 0 && (
         <p className="px-3 py-10 text-center text-gray-500">
-          Aucune photo pour le moment — l&apos;indexeur est peut-être encore en train de tourner.
+          Aucune photo pour le moment — l&apos;indexeur est peut-être encore en
+          train de tourner.
         </p>
       )}
 

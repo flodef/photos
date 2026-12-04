@@ -21,10 +21,15 @@ export async function GET(req: NextRequest) {
       .from(shares)
       .innerJoin(albumMedia, eq(albumMedia.albumId, shares.albumId))
       .where(
-        and(eq(shares.token, token), isNull(shares.revokedAt), eq(albumMedia.mediaId, id)),
+        and(
+          eq(shares.token, token),
+          isNull(shares.revokedAt),
+          eq(albumMedia.mediaId, id),
+        ),
       )
       .limit(1);
-    if (rows.length === 0) return new NextResponse("unauthorized", { status: 401 });
+    if (rows.length === 0)
+      return new NextResponse("unauthorized", { status: 401 });
     shareAlbumId = rows[0].albumId;
   }
 
@@ -44,7 +49,8 @@ export async function GET(req: NextRequest) {
       .orderBy(asc(media.takenAt));
     const idx = albumRows.findIndex((r) => r.mediaId === id);
     if (idx > 0) prevId = albumRows[idx - 1].mediaId;
-    if (idx >= 0 && idx < albumRows.length - 1) nextId = albumRows[idx + 1].mediaId;
+    if (idx >= 0 && idx < albumRows.length - 1)
+      nextId = albumRows[idx + 1].mediaId;
   } else {
     const prev = await db
       .select({ id: media.id })
@@ -83,7 +89,11 @@ export async function GET(req: NextRequest) {
     : [];
 
   return NextResponse.json({
-    media: m,
+    media: {
+      ...m,
+      phash: m.phash === null ? null : String(m.phash),
+      size: Number(m.size),
+    },
     prevId,
     nextId,
     albums: albumRows,

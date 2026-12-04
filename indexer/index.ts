@@ -2,12 +2,12 @@ import { db } from "../db";
 import { media, albums, albumMedia, dupOverrides } from "../db/schema";
 import { eq, isNull, inArray, sql } from "drizzle-orm";
 import { choosePrimary, hammingDistance } from "../lib/dedup";
+import { computeDeletions, WalkedRoot } from "./softdelete";
 import * as fs from "fs";
 import * as path from "path";
 import { createHash } from "crypto";
-import { execFileSync, execSync } from "child_process";
-import sharp from "sharp";
-import exifr from "exifr";
+import { execSync } from "child_process";
+import { WorkerPool, loadSkipList, addToSkipList } from "./pool";
 
 function phashParam(h: bigint | null): unknown {
   if (h === null) return null;
@@ -21,23 +21,73 @@ const FFMPEG = "/home/flo/bin/ffmpeg";
 const THUMB_BASE = "/home/flo/.cache/photos/thumbs";
 
 const PHOTO_EXT = new Set([
-  ".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif", ".tif", ".tiff", ".bmp", ".dng",
+  ".jpg",
+  ".jpeg",
+  ".png",
+  ".gif",
+  ".webp",
+  ".heic",
+  ".heif",
+  ".tif",
+  ".tiff",
+  ".bmp",
+  ".dng",
 ]);
 const VIDEO_EXT = new Set([
-  ".mp4", ".mov", ".3gp", ".mkv", ".avi", ".webm", ".mts", ".m4v", ".mpg", ".mpeg",
+  ".mp4",
+  ".mov",
+  ".3gp",
+  ".mkv",
+  ".avi",
+  ".webm",
+  ".mts",
+  ".m4v",
+  ".mpg",
+  ".mpeg",
 ]);
 
-const IGNORED_NAMES = new Set([".stfolder", ".stversions", ".stignore", ".nomedia"]);
+const IGNORED_NAMES = new Set([
+  ".stfolder",
+  ".stversions",
+  ".stignore",
+  ".nomedia",
+]);
 
 type SourceName = "phone" | "whatsapp" | "telegram" | "takeout";
 
-const ROOTS: { local: string; prefix: string; source: SourceName }[] = [
+const ROOTS: {
+  local: string;
+  prefix: string;
+  source: SourceName;
+  excludeTopLevel?: string[];
+}[] = [
   { local: "/home/flo/Pictures/Phone", prefix: "phone", source: "phone" },
-  { local: "/home/flo/Pictures/WhatsApp", prefix: "whatsapp/pictures", source: "whatsapp" },
-  { local: "/home/flo/Videos/WhatsApp", prefix: "whatsapp/videos", source: "whatsapp" },
-  { local: "/home/flo/Pictures/Telegram", prefix: "telegram/pictures", source: "telegram" },
-  { local: "/home/flo/Videos/Telegram", prefix: "telegram/videos", source: "telegram" },
-  { local: "/home/flo/Pictures/Google", prefix: "takeout", source: "takeout" },
+  {
+    local: "/home/flo/Pictures/WhatsApp",
+    prefix: "whatsapp/pictures",
+    source: "whatsapp",
+  },
+  {
+    local: "/home/flo/Videos/WhatsApp",
+    prefix: "whatsapp/videos",
+    source: "whatsapp",
+  },
+  {
+    local: "/home/flo/Pictures/Telegram",
+    prefix: "telegram/pictures",
+    source: "telegram",
+  },
+  {
+    local: "/home/flo/Videos/Telegram",
+    prefix: "telegram/videos",
+    source: "telegram",
+  },
+  {
+    local: "/home/flo/Pictures",
+    prefix: "takeout",
+    source: "takeout",
+    excludeTopLevel: ["Phone", "WhatsApp", "Telegram", "Screenshots"],
+  },
 ];
 
 // Optional filters for testing: INDEX_SOURCES=whatsapp,takeout INDEX_TAKEOUT_LIMIT=200
@@ -47,6 +97,39 @@ const sourceFilter = process.env.INDEX_SOURCES
 const takeoutLimit = process.env.INDEX_TAKEOUT_LIMIT
   ? parseInt(process.env.INDEX_TAKEOUT_LIMIT)
   : null;
+
+function isTransientDbError(err: unknown): boolean {
+  const e = err as {
+    cause?: { code?: string; errno?: number; message?: string };
+    message?: string;
+  };
+  const code = e?.cause?.code;
+  const msg = (e?.cause?.message || e?.message || "").toLowerCase();
+  return (
+    code === "ETIMEOUT" ||
+    code === "ECONNRESET" ||
+    code === "ECONNREFUSED" ||
+    msg.includes("timeout") ||
+    msg.includes("fetch failed") ||
+    msg.includes("econnreset")
+  );
+}
+
+async function withRetry<T>(fn: () => Promise<T>, attempts = 4): Promise<T> {
+  let lastErr: unknown;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (!isTransientDbError(err) || i === attempts - 1) throw err;
+      const wait = 2000 * (i + 1);
+      log(`transient db error, retrying in ${wait / 1000}s...`);
+      await new Promise((r) => setTimeout(r, wait));
+    }
+  }
+  throw lastErr;
+}
 
 function log(...args: unknown[]) {
   console.log(`[${new Date().toISOString()}]`, ...args);
@@ -94,59 +177,6 @@ function sha256File(file: string): Promise<string> {
     s.on("end", () => resolve(h.digest("hex")));
     s.on("error", reject);
   });
-}
-
-async function dhashFromImage(input: ReturnType<typeof sharp>): Promise<bigint | null> {
-  try {
-    const { data } = await input
-      .clone()
-      .rotate()
-      .resize(9, 8, { fit: "fill" })
-      .grayscale()
-      .raw()
-      .toBuffer({ resolveWithObject: true });
-    let hash = 0n;
-    for (let y = 0; y < 8; y++) {
-      for (let x = 0; x < 8; x++) {
-        const left = data[y * 9 + x];
-        const right = data[y * 9 + x + 1];
-        hash = (hash << 1n) | BigInt(left > right ? 1 : 0);
-      }
-    }
-    return hash;
-  } catch {
-    return null;
-  }
-}
-
-function ffprobeVideo(file: string): {
-  width?: number;
-  height?: number;
-  durationMs?: number;
-  creationTime?: Date;
-} | null {
-  try {
-    const out = execFileSync(FFPROBE, [
-      "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", file,
-    ]).toString();
-    const j = JSON.parse(out);
-    const vstream = (j.streams || []).find((s: { codec_type: string }) => s.codec_type === "video");
-    let creationTime: Date | undefined;
-    const tags = { ...(j.format?.tags || {}), ...(vstream?.tags || {}) };
-    const ct = tags.creation_time || tags["com.apple.quicktime.creationdate"];
-    if (ct) {
-      const d = new Date(ct);
-      if (!isNaN(d.getTime())) creationTime = d;
-    }
-    return {
-      width: vstream?.width,
-      height: vstream?.height,
-      durationMs: j.format?.duration ? Math.round(parseFloat(j.format.duration) * 1000) : undefined,
-      creationTime,
-    };
-  } catch {
-    return null;
-  }
 }
 
 function filenameDate(name: string): Date | null {
@@ -198,10 +228,20 @@ function findSidecar(dirFiles: Set<string>, mediaName: string): string | null {
   const variants: string[] = [base];
   // for name(1).jpg, Google writes name.jpg(1).json or name.supplemental-metadata(1).json
   if (parenMatch) {
-    variants.push(`${parenMatch[1]}(${parenMatch[2]})${ext}`.replace(`(${parenMatch[2]})`, "") + ext);
+    variants.push(
+      `${parenMatch[1]}(${parenMatch[2]})${ext}`.replace(
+        `(${parenMatch[2]})`,
+        "",
+      ) + ext,
+    );
   }
 
-  const jsonSuffixes = [".supplemental-metadata.json", ".supplemental-metadat.json", ".supplemental-meta.json", ".json"];
+  const jsonSuffixes = [
+    ".supplemental-metadata.json",
+    ".supplemental-metadat.json",
+    ".supplemental-meta.json",
+    ".json",
+  ];
 
   for (const v of [base, noExt]) {
     for (const suf of jsonSuffixes) {
@@ -253,158 +293,106 @@ function findSidecar(dirFiles: Set<string>, mediaName: string): string | null {
 }
 
 const MIME_MAP: Record<string, string> = {
-  ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif",
-  ".webp": "image/webp", ".heic": "image/heic", ".heif": "image/heif",
-  ".tif": "image/tiff", ".tiff": "image/tiff", ".bmp": "image/bmp", ".dng": "image/x-adobe-dng",
-  ".mp4": "video/mp4", ".mov": "video/quicktime", ".3gp": "video/3gpp", ".mkv": "video/x-matroska",
-  ".avi": "video/x-msvideo", ".webm": "video/webm", ".mts": "video/mp2t", ".m4v": "video/x-m4v",
-  ".mpg": "video/mpeg", ".mpeg": "video/mpeg",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".png": "image/png",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".heic": "image/heic",
+  ".heif": "image/heif",
+  ".tif": "image/tiff",
+  ".tiff": "image/tiff",
+  ".bmp": "image/bmp",
+  ".dng": "image/x-adobe-dng",
+  ".mp4": "video/mp4",
+  ".mov": "video/quicktime",
+  ".3gp": "video/3gpp",
+  ".mkv": "video/x-matroska",
+  ".avi": "video/x-msvideo",
+  ".webm": "video/webm",
+  ".mts": "video/mp2t",
+  ".m4v": "video/x-m4v",
+  ".mpg": "video/mpeg",
+  ".mpeg": "video/mpeg",
 };
-
-async function makeThumbs(id: string, file: string, kind: "photo" | "video"): Promise<boolean> {
-  const smDir = path.join(THUMB_BASE, "sm");
-  const lgDir = path.join(THUMB_BASE, "lg");
-  fs.mkdirSync(smDir, { recursive: true });
-  fs.mkdirSync(lgDir, { recursive: true });
-  const smOut = path.join(smDir, `${id}.webp`);
-  const lgOut = path.join(lgDir, `${id}.webp`);
-
-  let inputFile = file;
-  let tmpFrame: string | null = null;
-
-  async function trySharp(src: string): Promise<boolean> {
-    try {
-      const img = sharp(src, { failOn: "none" }).rotate();
-      await img.clone().resize(360, 360, { fit: "inside", withoutEnlargement: true }).webp({ quality: 72 }).toFile(smOut);
-      await img.clone().resize(1920, 1920, { fit: "inside", withoutEnlargement: true }).webp({ quality: 80 }).toFile(lgOut);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  if (kind === "video") {
-    tmpFrame = path.join("/tmp", `photos-frame-${id}.jpg`);
-    for (const ts of ["1", "0"]) {
-      try {
-        execFileSync(FFMPEG, ["-y", "-ss", ts, "-i", file, "-frames:v", "1", "-q:v", "3", tmpFrame], { stdio: "pipe" });
-        if (fs.existsSync(tmpFrame) && fs.statSync(tmpFrame).size > 0) break;
-      } catch {
-        // try next timestamp
-      }
-    }
-    if (!fs.existsSync(tmpFrame) || fs.statSync(tmpFrame).size === 0) {
-      return false;
-    }
-    inputFile = tmpFrame;
-  }
-
-  let ok = await trySharp(inputFile);
-  if (!ok && kind === "photo") {
-    // HEIC etc: fall back to ffmpeg conversion
-    tmpFrame = tmpFrame || path.join("/tmp", `photos-frame-${id}.jpg`);
-    try {
-      execFileSync(FFMPEG, ["-y", "-i", file, "-frames:v", "1", "-q:v", "3", tmpFrame], { stdio: "pipe" });
-      if (fs.existsSync(tmpFrame) && fs.statSync(tmpFrame).size > 0) {
-        ok = await trySharp(tmpFrame);
-      }
-    } catch {
-      // give up
-    }
-  }
-  if (tmpFrame && fs.existsSync(tmpFrame)) fs.unlinkSync(tmpFrame);
-  return ok;
-}
 
 async function processFile(
   f: FoundFile,
   sidecarByDir: Map<string, Set<string>>,
+  lane: import("./pool").WorkerPool["lanes"][number],
 ): Promise<{ status: "inserted" | "skipped" | "error"; id?: string }> {
-  const existing = await db
-    .select({ id: media.id, size: media.size, mtime: media.mtime })
-    .from(media)
-    .where(eq(media.path, f.boxPath))
-    .limit(1);
-  if (
-    existing.length > 0 &&
-    existing[0].size === f.size &&
-    existing[0].mtime.getTime() === f.mtime.getTime()
-  ) {
-    return { status: "skipped", id: existing[0].id };
-  }
-
   try {
+    const existing = await withRetry(() =>
+      db
+        .select({
+          id: media.id,
+          size: media.size,
+          mtime: media.mtime,
+          deletedAt: media.deletedAt,
+        })
+        .from(media)
+        .where(eq(media.path, f.boxPath))
+        .limit(1),
+    );
+    if (
+      existing.length > 0 &&
+      existing[0].size === f.size &&
+      existing[0].mtime.getTime() === f.mtime.getTime() &&
+      existing[0].deletedAt === null
+    ) {
+      // unchanged and not soft-deleted — nothing to do.
+      // (a soft-deleted row always falls through to full reprocessing,
+      // which clears deletedAt and regenerates thumbs)
+      return { status: "skipped", id: existing[0].id };
+    }
+
     const ext = path.extname(f.absPath).toLowerCase();
     const sha = await sha256File(f.absPath);
 
+    // heavy work (exif/sharp/ffprobe/thumbs) in the Node child worker —
+    // watchdog inside the lane guarantees we never wedge
+    const mediaId = existing[0]?.id ?? crypto.randomUUID();
+    const smOut = path.join(THUMB_BASE, "sm", `${mediaId}.webp`);
+    const lgOut = path.join(THUMB_BASE, "lg", `${mediaId}.webp`);
+    const job = await lane.runJob({
+      id: mediaId,
+      file: f.absPath,
+      kind: f.kind,
+      smOut,
+      lgOut,
+    });
+    if (job.error) {
+      console.error(`  worker issue on ${f.boxPath}: ${job.error}`);
+    }
+
     let takenAt: Date | null = null;
     let takenAtSource: "exif" | "sidecar" | "filename" | "mtime" = "mtime";
-    let width: number | undefined;
-    let height: number | undefined;
-    let durationMs: number | undefined;
+    let width: number | null = job.width;
+    let height: number | null = job.height;
+    const durationMs = job.durationMs;
     let lat: number | undefined;
     let lon: number | undefined;
     let camera: string | undefined;
     let description: string | undefined;
     let modifyDate: Date | undefined;
-    let phash: bigint | null = null;
 
-    // EXIF / ffprobe
-    if (f.kind === "photo") {
-      try {
-        const ex = await exifr.parse(f.absPath, {
-          pick: [
-            "DateTimeOriginal", "CreateDate", "ModifyDate", "latitude", "longitude",
-            "Make", "Model", "ExifImageWidth", "ExifImageHeight", "ImageWidth", "ImageHeight", "Orientation",
-          ],
-        });
-        if (ex) {
-          const dto = ex.DateTimeOriginal || ex.CreateDate;
-          if (dto instanceof Date && !isNaN(dto.getTime())) {
-            takenAt = dto;
-            takenAtSource = "exif";
-          }
-          if (ex.ModifyDate instanceof Date) modifyDate = ex.ModifyDate;
-          if (typeof ex.latitude === "number" && typeof ex.longitude === "number") {
-            if (!(ex.latitude === 0 && ex.longitude === 0)) {
-              lat = ex.latitude;
-              lon = ex.longitude;
-            }
-          }
-          const make = (ex.Make || "").trim();
-          const model = (ex.Model || "").trim();
-          if (make || model) camera = [make, model].filter(Boolean).join(" ").replace(/\s+/g, " ");
-          width = ex.ExifImageWidth || ex.ImageWidth;
-          height = ex.ExifImageHeight || ex.ImageHeight;
-          // orientation correction: swap dims for rotated 90/270
-          if (ex.Orientation && ex.Orientation >= 5 && width && height) {
-            [width, height] = [height, width];
-          }
-        }
-      } catch {
-        // no exif
-      }
-      // ensure dims + phash via sharp
-      try {
-        const img = sharp(f.absPath, { failOn: "none" }).rotate();
-        const meta = await img.metadata();
-        if (!width && meta.width) width = meta.width;
-        if (!height && meta.height) height = meta.height;
-        phash = await dhashFromImage(img);
-      } catch {
-        // sharp can't decode (some heic) — try ffmpeg frame for phash
-      }
-    } else {
-      const probe = ffprobeVideo(f.absPath);
-      if (probe) {
-        width = probe.width;
-        height = probe.height;
-        durationMs = probe.durationMs;
-        if (probe.creationTime) {
-          takenAt = probe.creationTime;
+    if (job.exif) {
+      if (job.exif.takenAt) {
+        const d = new Date(job.exif.takenAt);
+        if (!isNaN(d.getTime())) {
+          takenAt = d;
           takenAtSource = "exif";
         }
       }
+      if (job.exif.modifyDate) {
+        const d = new Date(job.exif.modifyDate);
+        if (!isNaN(d.getTime())) modifyDate = d;
+      }
+      lat = job.exif.lat;
+      lon = job.exif.lon;
+      camera = job.exif.camera;
+      if (!width && job.exif.width) width = job.exif.width;
+      if (!height && job.exif.height) height = job.exif.height;
     }
 
     // Sidecar (takeout)
@@ -425,7 +413,11 @@ async function processFile(
               takenAtSource = "sidecar";
             }
           }
-          if (sc.geoData && typeof sc.geoData.latitude === "number" && typeof sc.geoData.longitude === "number") {
+          if (
+            sc.geoData &&
+            typeof sc.geoData.latitude === "number" &&
+            typeof sc.geoData.longitude === "number"
+          ) {
             if (!(sc.geoData.latitude === 0 && sc.geoData.longitude === 0)) {
               lat = lat ?? sc.geoData.latitude;
               lon = lon ?? sc.geoData.longitude;
@@ -449,12 +441,16 @@ async function processFile(
     }
 
     const name = path.basename(f.absPath);
-    let isEdited = /-(edited|modifié|modifie)\./i.test(name) || /-(edited|modifié|modifie)\(\d+\)\./i.test(name);
+    let isEdited =
+      /-(edited|modifié|modifie)\./i.test(name) ||
+      /-(edited|modifié|modifie)\(\d+\)\./i.test(name);
     if (!isEdited && modifyDate && takenAtSource === "exif") {
       if (modifyDate.getTime() - takenAt.getTime() > 60_000) isEdited = true;
     }
 
-    const id = existing[0]?.id;
+    const phash = job.phash ? BigInt(job.phash) : null;
+    const hasThumbs = job.ok;
+
     const values = {
       path: f.boxPath,
       source: f.source,
@@ -474,34 +470,19 @@ async function processFile(
       camera: camera ?? null,
       description: description ?? null,
       isEdited,
+      hasThumbs,
       deletedAt: null,
       updatedAt: new Date(),
     };
 
-    let mediaId: string;
-    if (id) {
-      await db.update(media).set(values).where(eq(media.id, id));
-      mediaId = id;
+    if (existing[0]?.id) {
+      await db.update(media).set(values).where(eq(media.id, existing[0].id));
     } else {
-      const inserted = await db.insert(media).values(values).returning({ id: media.id });
-      mediaId = inserted[0].id;
+      await db
+        .insert(media)
+        .values({ ...values, id: mediaId })
+        .returning({ id: media.id });
     }
-
-    // thumbs
-    const hasThumbs = await makeThumbs(mediaId, f.absPath, f.kind);
-    // video phash from the generated thumb
-    if (f.kind === "video" && hasThumbs && phash === null) {
-      try {
-        const img = sharp(path.join(THUMB_BASE, "sm", `${mediaId}.webp`));
-        phash = await dhashFromImage(img);
-      } catch {
-        // ignore
-      }
-    }
-    await db
-      .update(media)
-      .set({ hasThumbs, phash: phashParam(phash) as never })
-      .where(eq(media.id, mediaId));
 
     return { status: "inserted", id: mediaId };
   } catch (err) {
@@ -532,7 +513,9 @@ async function dedupe() {
   const overrides = await db.select().from(dupOverrides);
   const overrideMap = new Map(overrides.map((o) => [o.mediaId, o.decision]));
   const excluded = new Set(
-    overrides.filter((o) => o.decision === "not_duplicate").map((o) => o.mediaId),
+    overrides
+      .filter((o) => o.decision === "not_duplicate")
+      .map((o) => o.mediaId),
   );
 
   type Row = (typeof all)[number];
@@ -583,7 +566,9 @@ async function dedupe() {
   }
 
   // near-duplicates via phash
-  const withPhash = eligible.filter((m) => m.phash !== null && !assigned.has(m.id));
+  const withPhash = eligible.filter(
+    (m) => m.phash !== null && !assigned.has(m.id),
+  );
   for (let i = 0; i < withPhash.length; i++) {
     for (let j = i + 1; j < withPhash.length; j++) {
       const a = withPhash[i];
@@ -613,13 +598,18 @@ async function dedupe() {
   }
 
   // clear old grouping then write new
-  await db.update(media).set({ dupGroup: null, isPrimary: true }).where(isNull(media.deletedAt));
+  await db
+    .update(media)
+    .set({ dupGroup: null, isPrimary: true })
+    .where(isNull(media.deletedAt));
   const crypto = await import("crypto");
   for (const [key, members] of groups) {
     if (members.length < 2) continue;
     const groupUuid = crypto.createHash("md5").update(key).digest("hex");
     const uuid = `${groupUuid.slice(0, 8)}-${groupUuid.slice(8, 12)}-${groupUuid.slice(12, 16)}-${groupUuid.slice(16, 20)}-${groupUuid.slice(20, 32)}`;
-    const forcedPrimary = members.find((m) => overrideMap.get(m.id) === "primary");
+    const forcedPrimary = members.find(
+      (m) => overrideMap.get(m.id) === "primary",
+    );
     const primary = forcedPrimary || choosePrimary(members);
     for (const m of members) {
       await db
@@ -634,7 +624,12 @@ async function dedupe() {
 async function takeoutAlbums() {
   log("building takeout albums...");
   const takeoutRows = await db
-    .select({ id: media.id, path: media.path, takenAt: media.takenAt, isPrimary: media.isPrimary })
+    .select({
+      id: media.id,
+      path: media.path,
+      takenAt: media.takenAt,
+      isPrimary: media.isPrimary,
+    })
     .from(media)
     .where(sql`${media.source} = 'takeout' AND ${media.deletedAt} IS NULL`);
 
@@ -650,7 +645,11 @@ async function takeoutAlbums() {
 
   for (const [folder, rows] of byFolder) {
     let title = folder;
-    const metaPath = path.join("/home/flo/Pictures/Google", folder, "metadata.json");
+    const metaPath = path.join(
+      "/home/flo/Pictures/Google",
+      folder,
+      "metadata.json",
+    );
     try {
       const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
       if (meta?.albumData?.title) title = meta.albumData.title;
@@ -658,25 +657,39 @@ async function takeoutAlbums() {
     } catch {
       // no metadata
     }
-    const existing = await db.select().from(albums).where(eq(albums.takeoutFolder, folder)).limit(1);
+    const existing = await db
+      .select()
+      .from(albums)
+      .where(eq(albums.takeoutFolder, folder))
+      .limit(1);
     let albumId: string;
     if (existing.length > 0) {
       albumId = existing[0].id;
-      await db.update(albums).set({ title, updatedAt: new Date() }).where(eq(albums.id, albumId));
+      await db
+        .update(albums)
+        .set({ title, updatedAt: new Date() })
+        .where(eq(albums.id, albumId));
       await db.delete(albumMedia).where(eq(albumMedia.albumId, albumId));
     } else {
-      const ins = await db.insert(albums).values({ title, kind: "takeout", takeoutFolder: folder }).returning({ id: albums.id });
+      const ins = await db
+        .insert(albums)
+        .values({ title, kind: "takeout", takeoutFolder: folder })
+        .returning({ id: albums.id });
       albumId = ins[0].id;
     }
     if (rows.length > 0) {
-      await db.insert(albumMedia).values(
-        rows.map((r) => ({ albumId, mediaId: r.id })),
-      ).onConflictDoNothing();
+      await db
+        .insert(albumMedia)
+        .values(rows.map((r) => ({ albumId, mediaId: r.id })))
+        .onConflictDoNothing();
       const primarySorted = rows
         .filter((r) => r.isPrimary)
         .sort((a, b) => a.takenAt.getTime() - b.takenAt.getTime());
       const cover = primarySorted[0] || rows[0];
-      await db.update(albums).set({ coverMediaId: cover.id }).where(eq(albums.id, albumId));
+      await db
+        .update(albums)
+        .set({ coverMediaId: cover.id })
+        .where(eq(albums.id, albumId));
     }
   }
   log(`takeout albums done: ${byFolder.size}`);
@@ -687,6 +700,7 @@ async function main() {
   log("indexer starting");
 
   const found: FoundFile[] = [];
+  const walkedRoots: WalkedRoot[] = [];
   let takeoutCount = 0;
   for (const root of ROOTS) {
     if (sourceFilter && !sourceFilter.has(root.source)) continue;
@@ -694,6 +708,12 @@ async function main() {
       log(`root missing, skipping: ${root.local}`);
       continue;
     }
+    walkedRoots.push({
+      prefix: root.prefix,
+      limited:
+        sourceFilter !== null ||
+        (takeoutLimit !== null && root.source === "takeout"),
+    });
     for (const file of walk(root.local)) {
       const ext = path.extname(file).toLowerCase();
       let kind: "photo" | "video" | null = null;
@@ -701,7 +721,11 @@ async function main() {
       else if (VIDEO_EXT.has(ext)) kind = "video";
       if (!kind) continue;
       const rel = path.relative(root.local, file);
-      const boxPath = `${root.prefix}/${rel.split(path.sep).join("/")}`;
+      const parts = rel.split(path.sep);
+      if (root.excludeTopLevel && root.excludeTopLevel.includes(parts[0])) {
+        continue;
+      }
+      const boxPath = `${root.prefix}/${parts.join("/")}`;
       if (boxPath.split("/")[1]?.startsWith("deleted")) continue;
       const st = fs.statSync(file);
       if (root.source === "takeout" && takeoutLimit !== null) {
@@ -718,49 +742,66 @@ async function main() {
       });
     }
   }
-  log(`found ${found.length} media files`);
+  const skipList = loadSkipList();
+  let skippedByList = 0;
+  for (let i = found.length - 1; i >= 0; i--) {
+    if (skipList.has(found[i].boxPath)) {
+      found.splice(i, 1);
+      skippedByList++;
+    }
+  }
+  log(
+    `found ${found.length} media files (${skippedByList} excluded via skip list)`,
+  );
 
   const sidecarByDir = new Map<string, Set<string>>();
-  let inserted = 0, skipped = 0, errors = 0;
+  let inserted = 0,
+    skipped = 0,
+    errors = 0;
   const CONCURRENCY = 4;
+  const pool = new WorkerPool(CONCURRENCY, (file) => {
+    log(`WATCHDOG: file killed after timeout, adding to skip list: ${file}`);
+    const rel = found.find((x) => x.absPath === file)?.boxPath;
+    if (rel) addToSkipList(rel);
+    else addToSkipList(file);
+  });
   let idx = 0;
-  async function worker() {
+  async function worker(workerIndex: number) {
+    const lane = pool.lanes[workerIndex];
     while (idx < found.length) {
       const f = found[idx++];
-      const r = await processFile(f, sidecarByDir);
+      const r = await processFile(f, sidecarByDir, lane);
       if (r.status === "inserted") inserted++;
       else if (r.status === "skipped") skipped++;
       else errors++;
       if ((inserted + skipped + errors) % 200 === 0) {
-        log(`progress: ${inserted + skipped + errors}/${found.length} (inserted ${inserted}, skipped ${skipped}, errors ${errors})`);
+        log(
+          `progress: ${inserted + skipped + errors}/${found.length} (inserted ${inserted}, skipped ${skipped}, errors ${errors})`,
+        );
       }
     }
   }
-  await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+  await Promise.all(
+    Array.from({ length: CONCURRENCY }, (_, i) => worker(i)),
+  );
+  pool.destroy();
   log(`scan done: inserted ${inserted}, skipped ${skipped}, errors ${errors}`);
 
-  // soft-delete files gone locally (per scanned source)
+  // soft-delete files gone locally — only under roots that were fully walked
   const foundPaths = new Set(found.map((f) => f.boxPath));
-  const scannedSources = sourceFilter
-    ? [...sourceFilter]
-    : ["phone", "whatsapp", "telegram", "takeout"];
   const dbRows = await db
     .select({ id: media.id, path: media.path, source: media.source })
     .from(media)
     .where(isNull(media.deletedAt));
+  const plan = computeDeletions(dbRows, walkedRoots, foundPaths);
+  for (const w of plan.warnings) log(w);
   let deleted = 0;
-  const missingIds: string[] = [];
-  for (const row of dbRows) {
-    if (!scannedSources.includes(row.source)) continue;
-    if (!foundPaths.has(row.path)) {
-      missingIds.push(row.id);
-    }
-  }
+  const missingIds = plan.toDelete;
   if (missingIds.length > 0) {
     for (let i = 0; i < missingIds.length; i += 100) {
       await db
         .update(media)
-        .set({ deletedAt: new Date() })
+        .set({ deletedAt: new Date(), hasThumbs: false })
         .where(inArray(media.id, missingIds.slice(i, i + 100)));
     }
     deleted = missingIds.length;
@@ -780,7 +821,9 @@ async function main() {
   // sync thumbs to the box
   log("syncing thumbs to storagebox...");
   try {
-    execSync(`rsync -a --delete ${THUMB_BASE}/ storagebox:photos/.thumbs/`, { stdio: "pipe" });
+    execSync(`rsync -a --delete ${THUMB_BASE}/ storagebox:photos/.thumbs/`, {
+      stdio: "pipe",
+    });
     log("thumbs synced");
   } catch (e) {
     console.error("thumbs rsync failed:", (e as Error).message);

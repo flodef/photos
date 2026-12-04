@@ -41,7 +41,8 @@ export function AlbumDetailClient({
   }
 
   async function removeAlbum() {
-    if (!confirm("Supprimer cet album ? Les photos ne seront pas supprimées.")) return;
+    if (!confirm("Supprimer cet album ? Les photos ne seront pas supprimées."))
+      return;
     await fetch(`/api/albums/${album.id}`, { method: "DELETE" });
     router.push("/albums");
     router.refresh();
@@ -74,7 +75,9 @@ export function AlbumDetailClient({
   }
 
   async function createShare() {
-    const res = await fetch(`/api/albums/${album.id}/share`, { method: "POST" });
+    const res = await fetch(`/api/albums/${album.id}/share`, {
+      method: "POST",
+    });
     await res.json();
     await loadShares();
   }
@@ -97,14 +100,22 @@ export function AlbumDetailClient({
       <div className="mb-3 flex flex-wrap items-center gap-2">
         {editing ? (
           <>
-            <Input value={title} onChange={(e) => setTitle(e.target.value)} className="max-w-xs" />
+            <Input
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              className="max-w-xs"
+            />
             <Button onClick={rename}>Renommer</Button>
-            <Button variant="secondary" onClick={() => setEditing(false)}>Annuler</Button>
+            <Button variant="secondary" onClick={() => setEditing(false)}>
+              Annuler
+            </Button>
           </>
         ) : (
           <>
             <h1 className="text-xl font-semibold">{title}</h1>
-            <Button variant="secondary" onClick={() => setEditing(true)}>Renommer</Button>
+            <Button variant="secondary" onClick={() => setEditing(true)}>
+              Renommer
+            </Button>
           </>
         )}
         <div className="ml-auto flex gap-2">
@@ -127,13 +138,19 @@ export function AlbumDetailClient({
         <div className="mb-4 rounded-xl bg-surface-2 p-3">
           <div className="mb-2 flex items-center justify-between">
             <h2 className="text-sm font-semibold">Liens de partage</h2>
-            <Button variant="secondary" onClick={createShare}>Créer un lien</Button>
+            <Button variant="secondary" onClick={createShare}>
+              Créer un lien
+            </Button>
           </div>
-          {shares.length === 0 && <p className="text-sm text-gray-500">Aucun lien actif</p>}
+          {shares.length === 0 && (
+            <p className="text-sm text-gray-500">Aucun lien actif</p>
+          )}
           {shares.map((s) => (
             <div key={s.token} className="mb-1 flex items-center gap-2 text-sm">
               <code className="min-w-0 flex-1 truncate rounded bg-surface-3 px-2 py-1 text-xs">
-                {typeof window !== "undefined" ? shareUrl(s.token) : `/s/${s.token}`}
+                {typeof window !== "undefined"
+                  ? shareUrl(s.token)
+                  : `/s/${s.token}`}
               </code>
               <button
                 aria-label="Copier"
@@ -144,9 +161,15 @@ export function AlbumDetailClient({
                   setTimeout(() => setCopied(null), 1500);
                 }}
               >
-                {copied === s.token ? <IconCheck size={16} className="text-green-400" /> : <IconCopy size={16} />}
+                {copied === s.token ? (
+                  <IconCheck size={16} className="text-green-400" />
+                ) : (
+                  <IconCopy size={16} />
+                )}
               </button>
-              <Button variant="danger" onClick={() => revoke(s.token)}>Révoquer</Button>
+              <Button variant="danger" onClick={() => revoke(s.token)}>
+                Révoquer
+              </Button>
             </div>
           ))}
         </div>
@@ -156,12 +179,19 @@ export function AlbumDetailClient({
         <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl bg-surface-2 p-2">
           <span className="text-sm text-gray-400">{count} sélectionnée(s)</span>
           {count === 1 && (
-            <Button variant="secondary" onClick={() => setCover([...selected][0])}>
+            <Button
+              variant="secondary"
+              onClick={() => setCover([...selected][0])}
+            >
               Définir comme couverture
             </Button>
           )}
-          <Button variant="secondary" onClick={removeSelected}>Retirer de l&apos;album</Button>
-          <Button variant="secondary" onClick={clear}>Annuler</Button>
+          <Button variant="secondary" onClick={removeSelected}>
+            Retirer de l&apos;album
+          </Button>
+          <Button variant="secondary" onClick={clear}>
+            Annuler
+          </Button>
         </div>
       )}
 

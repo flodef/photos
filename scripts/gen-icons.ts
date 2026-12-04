@@ -19,8 +19,12 @@ for (const [name, size, pad] of [
   ["icon-512.png", 512, 100],
   ["icon-maskable-512.png", 512, 128],
 ] as const) {
-  await sharp(Buffer.from(svg(size, pad))).png().toFile(`public/icons/${name}`);
+  await sharp(Buffer.from(svg(size, pad)))
+    .png()
+    .toFile(`public/icons/${name}`);
   console.log("wrote", name);
 }
-await sharp(Buffer.from(svg(180, 36))).png().toFile("public/apple-touch-icon.png");
+await sharp(Buffer.from(svg(180, 36)))
+  .png()
+  .toFile("public/apple-touch-icon.png");
 console.log("wrote apple-touch-icon.png");

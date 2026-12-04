@@ -1,8 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 
-const PUBLIC_PATHS = ["/login", "/api/auth", "/api/media", "/s", "/icons", "/manifest.webmanifest", "/apple-touch-icon.png", "/favicon.ico"];
+const PUBLIC_PATHS = [
+  "/login",
+  "/api/auth",
+  "/api/media",
+  "/s",
+  "/icons",
+  "/manifest.webmanifest",
+  "/apple-touch-icon.png",
+  "/favicon.ico",
+];
 
-export function middleware(req: NextRequest) {
+export function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
   if (PUBLIC_PATHS.some((p) => pathname.startsWith(p))) {
     return NextResponse.next();

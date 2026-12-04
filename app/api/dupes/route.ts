@@ -60,14 +60,21 @@ export async function POST(req: NextRequest) {
     .values({ mediaId, decision })
     .onConflictDoUpdate({ target: dupOverrides.mediaId, set: { decision } });
 
-  const rows = await db.select().from(media).where(eq(media.id, mediaId)).limit(1);
+  const rows = await db
+    .select()
+    .from(media)
+    .where(eq(media.id, mediaId))
+    .limit(1);
   if (rows.length === 0) return new NextResponse("not found", { status: 404 });
   const m = rows[0];
 
   if (decision === "not_duplicate") {
     // ungroup this media entirely
     const groupId = m.dupGroup;
-    await db.update(media).set({ dupGroup: null, isPrimary: true }).where(eq(media.id, mediaId));
+    await db
+      .update(media)
+      .set({ dupGroup: null, isPrimary: true })
+      .where(eq(media.id, mediaId));
     if (groupId) {
       // recompute remaining members
       const remaining = await db
@@ -76,7 +83,10 @@ export async function POST(req: NextRequest) {
         .where(and(eq(media.dupGroup, groupId), isNull(media.deletedAt)));
       if (remaining.length < 2) {
         for (const r of remaining) {
-          await db.update(media).set({ dupGroup: null, isPrimary: true }).where(eq(media.id, r.id));
+          await db
+            .update(media)
+            .set({ dupGroup: null, isPrimary: true })
+            .where(eq(media.id, r.id));
         }
       } else {
         const primary = choosePrimary(remaining as unknown as DupMember[]);
@@ -96,7 +106,10 @@ export async function POST(req: NextRequest) {
         .set({ isPrimary: sql`${media.id} = ${mediaId}` })
         .where(eq(media.dupGroup, m.dupGroup));
     } else {
-      await db.update(media).set({ isPrimary: true }).where(eq(media.id, mediaId));
+      await db
+        .update(media)
+        .set({ isPrimary: true })
+        .where(eq(media.id, mediaId));
     }
   }
 

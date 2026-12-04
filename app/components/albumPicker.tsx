@@ -22,7 +22,13 @@ export function AlbumPicker({
   useEffect(() => {
     fetch("/api/albums")
       .then((r) => r.json())
-      .then((d) => setAlbums(d.albums?.filter((a: Album & { kind: string }) => a.kind === "user") ?? []));
+      .then((d) =>
+        setAlbums(
+          d.albums?.filter(
+            (a: Album & { kind: string }) => a.kind === "user",
+          ) ?? [],
+        ),
+      );
   }, []);
 
   async function addTo(albumId: string) {
@@ -55,7 +61,10 @@ export function AlbumPicker({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 sm:items-center" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 sm:items-center"
+      onClick={onClose}
+    >
       <div
         className="w-full max-w-sm rounded-2xl bg-surface-2 p-4"
         onClick={(e) => e.stopPropagation()}
@@ -72,7 +81,11 @@ export function AlbumPicker({
             value={newTitle}
             onChange={(e) => setNewTitle(e.target.value)}
           />
-          <Button onClick={createAndAdd} loading={busy} disabled={!newTitle.trim()}>
+          <Button
+            onClick={createAndAdd}
+            loading={busy}
+            disabled={!newTitle.trim()}
+          >
             Créer
           </Button>
         </div>
@@ -88,7 +101,9 @@ export function AlbumPicker({
             </button>
           ))}
           {albums.length === 0 && (
-            <p className="py-2 text-sm text-gray-500">Aucun album pour l&apos;instant</p>
+            <p className="py-2 text-sm text-gray-500">
+              Aucun album pour l&apos;instant
+            </p>
           )}
         </div>
       </div>

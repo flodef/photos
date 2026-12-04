@@ -5,6 +5,14 @@ const authHeader = () =>
     `${process.env.STORAGEBOX_WEBDAV_USER}:${process.env.STORAGEBOX_WEBDAV_PASSWORD}`,
   ).toString("base64");
 
+export function encodeDavPath(path: string): string {
+  return path
+    .replace(/^\//, "")
+    .split("/")
+    .map(encodeURIComponent)
+    .join("/");
+}
+
 export async function webdavGet(
   path: string,
   range?: string | null,
@@ -13,7 +21,7 @@ export async function webdavGet(
     Authorization: authHeader(),
   };
   if (range) headers.Range = range;
-  return fetch(`${baseUrl()}/${path.replace(/^\//, "")}`, {
+  return fetch(`${baseUrl()}/${encodeDavPath(path)}`, {
     headers,
     cache: "no-store",
   });

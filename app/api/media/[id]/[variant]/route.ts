@@ -52,7 +52,8 @@ export async function GET(req: NextRequest, { params }: Params) {
 
   const range = req.headers.get("range");
   const upstream = await webdavGet(davPath, range);
-  if (upstream.status === 404) return new NextResponse("not found", { status: 404 });
+  if (upstream.status === 404)
+    return new NextResponse("not found", { status: 404 });
   if (!upstream.ok && upstream.status !== 206) {
     return new NextResponse("upstream error", { status: 502 });
   }
@@ -60,7 +61,9 @@ export async function GET(req: NextRequest, { params }: Params) {
   const headers = new Headers();
   headers.set(
     "Content-Type",
-    variant === "original" ? m.mime || "application/octet-stream" : "image/webp",
+    variant === "original"
+      ? m.mime || "application/octet-stream"
+      : "image/webp",
   );
   const len = upstream.headers.get("content-length");
   if (len) headers.set("Content-Length", len);
