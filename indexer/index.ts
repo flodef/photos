@@ -6,9 +6,8 @@ import { computeDeletions, WalkedRoot } from "./softdelete";
 import * as fs from "fs";
 import * as path from "path";
 import { createHash } from "crypto";
-import { execFileSync, execSync } from "child_process";
-import sharp from "sharp";
-import exifr from "exifr";
+import { execSync } from "child_process";
+import { WorkerPool, loadSkipList, addToSkipList } from "./pool";
 
 function phashParam(h: bigint | null): unknown {
   if (h === null) return null;
@@ -170,71 +169,6 @@ function sha256File(file: string): Promise<string> {
   });
 }
 
-async function dhashFromImage(
-  input: ReturnType<typeof sharp>,
-): Promise<bigint | null> {
-  try {
-    const { data } = await input
-      .clone()
-      .rotate()
-      .resize(9, 8, { fit: "fill" })
-      .grayscale()
-      .raw()
-      .toBuffer({ resolveWithObject: true });
-    let hash = 0n;
-    for (let y = 0; y < 8; y++) {
-      for (let x = 0; x < 8; x++) {
-        const left = data[y * 9 + x];
-        const right = data[y * 9 + x + 1];
-        hash = (hash << 1n) | BigInt(left > right ? 1 : 0);
-      }
-    }
-    return hash;
-  } catch {
-    return null;
-  }
-}
-
-function ffprobeVideo(file: string): {
-  width?: number;
-  height?: number;
-  durationMs?: number;
-  creationTime?: Date;
-} | null {
-  try {
-    const out = execFileSync(FFPROBE, [
-      "-v",
-      "quiet",
-      "-print_format",
-      "json",
-      "-show_format",
-      "-show_streams",
-      file,
-    ]).toString();
-    const j = JSON.parse(out);
-    const vstream = (j.streams || []).find(
-      (s: { codec_type: string }) => s.codec_type === "video",
-    );
-    let creationTime: Date | undefined;
-    const tags = { ...(j.format?.tags || {}), ...(vstream?.tags || {}) };
-    const ct = tags.creation_time || tags["com.apple.quicktime.creationdate"];
-    if (ct) {
-      const d = new Date(ct);
-      if (!isNaN(d.getTime())) creationTime = d;
-    }
-    return {
-      width: vstream?.width,
-      height: vstream?.height,
-      durationMs: j.format?.duration
-        ? Math.round(parseFloat(j.format.duration) * 1000)
-        : undefined,
-      creationTime,
-    };
-  } catch {
-    return null;
-  }
-}
-
 function filenameDate(name: string): Date | null {
   // IMG_20140512_153045, VID_..., PXL_20140512_153045000, IMG-20140512-WA0001, Screenshot_20140512-153045
   let m = name.match(/(?:IMG|VID|PXL|MVIMG|BURST)_?(\d{8})[_-]?(\d{6})/);
@@ -372,95 +306,10 @@ const MIME_MAP: Record<string, string> = {
   ".mpeg": "video/mpeg",
 };
 
-async function makeThumbs(
-  id: string,
-  file: string,
-  kind: "photo" | "video",
-): Promise<boolean> {
-  const smDir = path.join(THUMB_BASE, "sm");
-  const lgDir = path.join(THUMB_BASE, "lg");
-  fs.mkdirSync(smDir, { recursive: true });
-  fs.mkdirSync(lgDir, { recursive: true });
-  const smOut = path.join(smDir, `${id}.webp`);
-  const lgOut = path.join(lgDir, `${id}.webp`);
-
-  let inputFile = file;
-  let tmpFrame: string | null = null;
-
-  async function trySharp(src: string): Promise<boolean> {
-    try {
-      const img = sharp(src, { failOn: "none" }).rotate();
-      await img
-        .clone()
-        .resize(360, 360, { fit: "inside", withoutEnlargement: true })
-        .webp({ quality: 72 })
-        .toFile(smOut);
-      await img
-        .clone()
-        .resize(1920, 1920, { fit: "inside", withoutEnlargement: true })
-        .webp({ quality: 80 })
-        .toFile(lgOut);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  if (kind === "video") {
-    tmpFrame = path.join("/tmp", `photos-frame-${id}.jpg`);
-    for (const ts of ["1", "0"]) {
-      try {
-        execFileSync(
-          FFMPEG,
-          [
-            "-y",
-            "-ss",
-            ts,
-            "-i",
-            file,
-            "-frames:v",
-            "1",
-            "-q:v",
-            "3",
-            tmpFrame,
-          ],
-          { stdio: "pipe" },
-        );
-        if (fs.existsSync(tmpFrame) && fs.statSync(tmpFrame).size > 0) break;
-      } catch {
-        // try next timestamp
-      }
-    }
-    if (!fs.existsSync(tmpFrame) || fs.statSync(tmpFrame).size === 0) {
-      return false;
-    }
-    inputFile = tmpFrame;
-  }
-
-  let ok = await trySharp(inputFile);
-  if (!ok && kind === "photo") {
-    // HEIC etc: fall back to ffmpeg conversion
-    tmpFrame = tmpFrame || path.join("/tmp", `photos-frame-${id}.jpg`);
-    try {
-      execFileSync(
-        FFMPEG,
-        ["-y", "-i", file, "-frames:v", "1", "-q:v", "3", tmpFrame],
-        { stdio: "pipe" },
-      );
-      if (fs.existsSync(tmpFrame) && fs.statSync(tmpFrame).size > 0) {
-        ok = await trySharp(tmpFrame);
-      }
-    } catch {
-      // give up
-    }
-  }
-  if (tmpFrame && fs.existsSync(tmpFrame)) fs.unlinkSync(tmpFrame);
-  return ok;
-}
-
 async function processFile(
   f: FoundFile,
   sidecarByDir: Map<string, Set<string>>,
+  lane: import("./pool").WorkerPool["lanes"][number],
 ): Promise<{ status: "inserted" | "skipped" | "error"; id?: string }> {
   try {
     const existing = await withRetry(() =>
@@ -490,91 +339,50 @@ async function processFile(
     const ext = path.extname(f.absPath).toLowerCase();
     const sha = await sha256File(f.absPath);
 
+    // heavy work (exif/sharp/ffprobe/thumbs) in the Node child worker —
+    // watchdog inside the lane guarantees we never wedge
+    const mediaId = existing[0]?.id ?? crypto.randomUUID();
+    const smOut = path.join(THUMB_BASE, "sm", `${mediaId}.webp`);
+    const lgOut = path.join(THUMB_BASE, "lg", `${mediaId}.webp`);
+    const job = await lane.runJob({
+      id: mediaId,
+      file: f.absPath,
+      kind: f.kind,
+      smOut,
+      lgOut,
+    });
+    if (job.error) {
+      console.error(`  worker issue on ${f.boxPath}: ${job.error}`);
+    }
+
     let takenAt: Date | null = null;
     let takenAtSource: "exif" | "sidecar" | "filename" | "mtime" = "mtime";
-    let width: number | undefined;
-    let height: number | undefined;
-    let durationMs: number | undefined;
+    let width: number | null = job.width;
+    let height: number | null = job.height;
+    const durationMs = job.durationMs;
     let lat: number | undefined;
     let lon: number | undefined;
     let camera: string | undefined;
     let description: string | undefined;
     let modifyDate: Date | undefined;
-    let phash: bigint | null = null;
 
-    // EXIF / ffprobe
-    if (f.kind === "photo") {
-      try {
-        const ex = await exifr.parse(f.absPath, {
-          pick: [
-            "DateTimeOriginal",
-            "CreateDate",
-            "ModifyDate",
-            "latitude",
-            "longitude",
-            "Make",
-            "Model",
-            "ExifImageWidth",
-            "ExifImageHeight",
-            "ImageWidth",
-            "ImageHeight",
-            "Orientation",
-          ],
-        });
-        if (ex) {
-          const dto = ex.DateTimeOriginal || ex.CreateDate;
-          if (dto instanceof Date && !isNaN(dto.getTime())) {
-            takenAt = dto;
-            takenAtSource = "exif";
-          }
-          if (ex.ModifyDate instanceof Date) modifyDate = ex.ModifyDate;
-          if (
-            typeof ex.latitude === "number" &&
-            typeof ex.longitude === "number"
-          ) {
-            if (!(ex.latitude === 0 && ex.longitude === 0)) {
-              lat = ex.latitude;
-              lon = ex.longitude;
-            }
-          }
-          const make = (ex.Make || "").trim();
-          const model = (ex.Model || "").trim();
-          if (make || model)
-            camera = [make, model]
-              .filter(Boolean)
-              .join(" ")
-              .replace(/\s+/g, " ");
-          width = ex.ExifImageWidth || ex.ImageWidth;
-          height = ex.ExifImageHeight || ex.ImageHeight;
-          // orientation correction: swap dims for rotated 90/270
-          if (ex.Orientation && ex.Orientation >= 5 && width && height) {
-            [width, height] = [height, width];
-          }
-        }
-      } catch {
-        // no exif
-      }
-      // ensure dims + phash via sharp
-      try {
-        const img = sharp(f.absPath, { failOn: "none" }).rotate();
-        const meta = await img.metadata();
-        if (!width && meta.width) width = meta.width;
-        if (!height && meta.height) height = meta.height;
-        phash = await dhashFromImage(img);
-      } catch {
-        // sharp can't decode (some heic) — try ffmpeg frame for phash
-      }
-    } else {
-      const probe = ffprobeVideo(f.absPath);
-      if (probe) {
-        width = probe.width;
-        height = probe.height;
-        durationMs = probe.durationMs;
-        if (probe.creationTime) {
-          takenAt = probe.creationTime;
+    if (job.exif) {
+      if (job.exif.takenAt) {
+        const d = new Date(job.exif.takenAt);
+        if (!isNaN(d.getTime())) {
+          takenAt = d;
           takenAtSource = "exif";
         }
       }
+      if (job.exif.modifyDate) {
+        const d = new Date(job.exif.modifyDate);
+        if (!isNaN(d.getTime())) modifyDate = d;
+      }
+      lat = job.exif.lat;
+      lon = job.exif.lon;
+      camera = job.exif.camera;
+      if (!width && job.exif.width) width = job.exif.width;
+      if (!height && job.exif.height) height = job.exif.height;
     }
 
     // Sidecar (takeout)
@@ -630,7 +438,9 @@ async function processFile(
       if (modifyDate.getTime() - takenAt.getTime() > 60_000) isEdited = true;
     }
 
-    const id = existing[0]?.id;
+    const phash = job.phash ? BigInt(job.phash) : null;
+    const hasThumbs = job.ok;
+
     const values = {
       path: f.boxPath,
       source: f.source,
@@ -650,37 +460,19 @@ async function processFile(
       camera: camera ?? null,
       description: description ?? null,
       isEdited,
+      hasThumbs,
       deletedAt: null,
       updatedAt: new Date(),
     };
 
-    let mediaId: string;
-    if (id) {
-      await db.update(media).set(values).where(eq(media.id, id));
-      mediaId = id;
+    if (existing[0]?.id) {
+      await db.update(media).set(values).where(eq(media.id, existing[0].id));
     } else {
-      const inserted = await db
+      await db
         .insert(media)
-        .values(values)
+        .values({ ...values, id: mediaId })
         .returning({ id: media.id });
-      mediaId = inserted[0].id;
     }
-
-    // thumbs
-    const hasThumbs = await makeThumbs(mediaId, f.absPath, f.kind);
-    // video phash from the generated thumb
-    if (f.kind === "video" && hasThumbs && phash === null) {
-      try {
-        const img = sharp(path.join(THUMB_BASE, "sm", `${mediaId}.webp`));
-        phash = await dhashFromImage(img);
-      } catch {
-        // ignore
-      }
-    }
-    await db
-      .update(media)
-      .set({ hasThumbs, phash: phashParam(phash) as never })
-      .where(eq(media.id, mediaId));
 
     return { status: "inserted", id: mediaId };
   } catch (err) {
@@ -936,18 +728,35 @@ async function main() {
       });
     }
   }
-  log(`found ${found.length} media files`);
+  const skipList = loadSkipList();
+  let skippedByList = 0;
+  for (let i = found.length - 1; i >= 0; i--) {
+    if (skipList.has(found[i].boxPath)) {
+      found.splice(i, 1);
+      skippedByList++;
+    }
+  }
+  log(
+    `found ${found.length} media files (${skippedByList} excluded via skip list)`,
+  );
 
   const sidecarByDir = new Map<string, Set<string>>();
   let inserted = 0,
     skipped = 0,
     errors = 0;
   const CONCURRENCY = 4;
+  const pool = new WorkerPool(CONCURRENCY, (file) => {
+    log(`WATCHDOG: file killed after timeout, adding to skip list: ${file}`);
+    const rel = found.find((x) => x.absPath === file)?.boxPath;
+    if (rel) addToSkipList(rel);
+    else addToSkipList(file);
+  });
   let idx = 0;
-  async function worker() {
+  async function worker(workerIndex: number) {
+    const lane = pool.lanes[workerIndex];
     while (idx < found.length) {
       const f = found[idx++];
-      const r = await processFile(f, sidecarByDir);
+      const r = await processFile(f, sidecarByDir, lane);
       if (r.status === "inserted") inserted++;
       else if (r.status === "skipped") skipped++;
       else errors++;
@@ -958,7 +767,10 @@ async function main() {
       }
     }
   }
-  await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+  await Promise.all(
+    Array.from({ length: CONCURRENCY }, (_, i) => worker(i)),
+  );
+  pool.destroy();
   log(`scan done: inserted ${inserted}, skipped ${skipped}, errors ${errors}`);
 
   // soft-delete files gone locally — only under roots that were fully walked
