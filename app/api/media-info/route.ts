@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { db } from "@/db";
 import { media, albumMedia, albums, shares } from "@/db/schema";
-import { eq, and, isNull, desc, asc, ne, sql } from "drizzle-orm";
+import { eq, and, isNull, desc, asc, ne, sql, or } from "drizzle-orm";
 
 export const runtime = "nodejs";
 
@@ -59,10 +59,13 @@ export async function GET(req: NextRequest) {
         and(
           eq(media.isPrimary, true),
           isNull(media.deletedAt),
-          sql`${media.takenAt} > ${m.takenAt}`,
+          or(
+            sql`${media.takenAt} > ${m.takenAt}`,
+            and(sql`${media.takenAt} = ${m.takenAt}`, sql`${media.id} > ${id}`),
+          ),
         ),
       )
-      .orderBy(asc(media.takenAt))
+      .orderBy(asc(media.takenAt), asc(media.id))
       .limit(1);
     const next = await db
       .select({ id: media.id })
@@ -71,10 +74,13 @@ export async function GET(req: NextRequest) {
         and(
           eq(media.isPrimary, true),
           isNull(media.deletedAt),
-          sql`${media.takenAt} < ${m.takenAt}`,
+          or(
+            sql`${media.takenAt} < ${m.takenAt}`,
+            and(sql`${media.takenAt} = ${m.takenAt}`, sql`${media.id} < ${id}`),
+          ),
         ),
       )
-      .orderBy(desc(media.takenAt))
+      .orderBy(desc(media.takenAt), desc(media.id))
       .limit(1);
     prevId = prev[0]?.id ?? null;
     nextId = next[0]?.id ?? null;

@@ -1,7 +1,7 @@
 import { db } from "../db";
 import { media, albums, albumMedia, dupOverrides } from "../db/schema";
 import { eq, isNull, inArray, sql } from "drizzle-orm";
-import { choosePrimary, hammingDistance } from "../lib/dedup";
+import { choosePrimary, phashToHalves, hammingHalves } from "../lib/dedup";
 import { computeDeletions, WalkedRoot } from "./softdelete";
 import * as fs from "fs";
 import * as path from "path";
@@ -492,6 +492,7 @@ async function processFile(
 }
 
 async function dedupe() {
+  const t0 = Date.now();
   log("recomputing duplicate groups...");
   const all = await db
     .select({
@@ -512,6 +513,13 @@ async function dedupe() {
 
   const overrides = await db.select().from(dupOverrides);
   const overrideMap = new Map(overrides.map((o) => [o.mediaId, o.decision]));
+  // most recent "primary" override per media wins (dup_overrides.createdAt)
+  const primaryOverrideTime = new Map<string, number>();
+  for (const o of overrides) {
+    if (o.decision === "primary") {
+      primaryOverrideTime.set(o.mediaId, new Date(o.createdAt).getTime());
+    }
+  }
   const excluded = new Set(
     overrides
       .filter((o) => o.decision === "not_duplicate")
@@ -549,7 +557,7 @@ async function dedupe() {
     const dir = path.posix.dirname(m.path);
     const base = path.posix
       .basename(m.path)
-      .replace(/-(edited|modifié|modifie)(\(\d+\)?)(\.[^.]+)$/i, "$3");
+      .replace(/-(edited|modifié|modifie)(\(\d+\))?(\.[^.]+)$/i, "$3");
     const key = `${dir}/${base}`;
     if (!byFolderBase.has(key)) byFolderBase.set(key, []);
     byFolderBase.get(key)!.push(m);
@@ -565,60 +573,105 @@ async function dedupe() {
     }
   }
 
-  // near-duplicates via phash
-  const withPhash = eligible.filter(
-    (m) => m.phash !== null && !assigned.has(m.id),
-  );
-  for (let i = 0; i < withPhash.length; i++) {
-    for (let j = i + 1; j < withPhash.length; j++) {
-      const a = withPhash[i];
-      const b = withPhash[j];
-      if (hammingDistance(BigInt(a.phash!), BigInt(b.phash!)) > 6) continue;
-      const dt = Math.abs(a.takenAt.getTime() - b.takenAt.getTime());
-      const timeOk =
-        dt <= 36 * 3600 * 1000 ||
-        a.takenAtSource === "mtime" ||
-        b.takenAtSource === "mtime";
-      if (!timeOk) continue;
-      const keyA = assigned.get(a.id);
-      const keyB = assigned.get(b.id);
-      if (!keyA && !keyB) {
-        const key = `phash:${groupCounter++}`;
-        assigned.set(a.id, key);
-        assigned.set(b.id, key);
-        groups.set(key, [a, b]);
-      } else if (keyA && !keyB) {
-        assigned.set(b.id, keyA);
-        groups.get(keyA)!.push(b);
-      } else if (!keyA && keyB) {
-        assigned.set(a.id, keyB);
-        groups.get(keyB)!.push(a);
-      }
+  // near-duplicates via phash — precomputed uint32 halves + integer popcount.
+  // candidates sorted by takenAt: sliding 36h window (two-pointer) covers all
+  // "both within 36h" pairs; items with takenAtSource "mtime" are compared
+  // against everything separately (there are few of them).
+  type Cand = {
+    row: Row;
+    halves: [number, number];
+    t: number;
+    mtimeSrc: boolean;
+  };
+  const withPhash: Cand[] = eligible
+    .filter((m) => m.phash !== null && !assigned.has(m.id))
+    .map((m) => ({
+      row: m,
+      halves: phashToHalves(String(m.phash)),
+      t: m.takenAt.getTime(),
+      mtimeSrc: m.takenAtSource === "mtime",
+    }))
+    .sort((a, b) => a.t - b.t);
+
+  const WINDOW = 36 * 3600 * 1000;
+  function link(a: Row, b: Row) {
+    const keyA = assigned.get(a.id);
+    const keyB = assigned.get(b.id);
+    if (!keyA && !keyB) {
+      const key = `phash:${groupCounter++}`;
+      assigned.set(a.id, key);
+      assigned.set(b.id, key);
+      groups.set(key, [a, b]);
+    } else if (keyA && !keyB) {
+      assigned.set(b.id, keyA);
+      groups.get(keyA)!.push(b);
+    } else if (!keyA && keyB) {
+      assigned.set(a.id, keyB);
+      groups.get(keyB)!.push(a);
     }
   }
 
-  // clear old grouping then write new
+  const n = withPhash.length;
+  for (let i = 0; i < n; i++) {
+    const a = withPhash[i];
+    for (let j = i + 1; j < n; j++) {
+      const b = withPhash[j];
+      if (b.t - a.t > WINDOW) break; // sorted — no later item can be within 36h
+      if (hammingHalves(a.halves, b.halves) <= 6) link(a.row, b.row);
+    }
+  }
+  // mtime-source items vs everything (their date is unreliable by definition)
+  const mtimeItems = withPhash.filter((c) => c.mtimeSrc);
+  for (const m of mtimeItems) {
+    for (const b of withPhash) {
+      if (b === m) continue;
+      if (hammingHalves(m.halves, b.halves) <= 6) link(m.row, b.row);
+    }
+  }
+
+  // clear old grouping (single statement) then write new in batched VALUES updates
   await db
     .update(media)
     .set({ dupGroup: null, isPrimary: true })
     .where(isNull(media.deletedAt));
   const crypto = await import("crypto");
+  type Write = { id: string; uuid: string; primary: boolean };
+  const writes: Write[] = [];
+  const uuidRe = /^[0-9a-f-]{36}$/;
   for (const [key, members] of groups) {
     if (members.length < 2) continue;
     const groupUuid = crypto.createHash("md5").update(key).digest("hex");
     const uuid = `${groupUuid.slice(0, 8)}-${groupUuid.slice(8, 12)}-${groupUuid.slice(12, 16)}-${groupUuid.slice(16, 20)}-${groupUuid.slice(20, 32)}`;
-    const forcedPrimary = members.find(
-      (m) => overrideMap.get(m.id) === "primary",
-    );
-    const primary = forcedPrimary || choosePrimary(members);
+    if (!uuidRe.test(uuid)) continue;
+    // deterministic forced primary: most recent override wins
+    const forced = members
+      .filter((m) => overrideMap.get(m.id) === "primary")
+      .sort(
+        (a, b) =>
+          (primaryOverrideTime.get(b.id) ?? 0) -
+          (primaryOverrideTime.get(a.id) ?? 0),
+      )[0];
+    const primary = forced || choosePrimary(members);
     for (const m of members) {
-      await db
-        .update(media)
-        .set({ dupGroup: uuid, isPrimary: m.id === primary?.id })
-        .where(eq(media.id, m.id));
+      if (!uuidRe.test(m.id)) continue;
+      writes.push({ id: m.id, uuid, primary: m.id === primary?.id });
     }
   }
-  log(`duplicate grouping done: ${groups.size} groups`);
+  const CHUNK = 500;
+  for (let i = 0; i < writes.length; i += CHUNK) {
+    const chunk = writes.slice(i, i + CHUNK);
+    const values = chunk
+      .map((w) => `('${w.id}'::uuid, '${w.uuid}'::uuid, ${w.primary})`)
+      .join(",");
+    await db.execute(
+      sql.raw(
+        `UPDATE media m SET dup_group = v.g, is_primary = v.p FROM (VALUES ${values}) AS v(id, g, p) WHERE m.id = v.id`,
+      ),
+    );
+  }
+  log(
+    `duplicate grouping done: ${groups.size} groups in ${Math.round((Date.now() - t0) / 1000)}s`,
+  );
 }
 
 async function takeoutAlbums() {

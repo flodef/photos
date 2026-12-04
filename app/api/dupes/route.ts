@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { db } from "@/db";
 import { media, dupOverrides } from "@/db/schema";
-import { eq, isNotNull, isNull, and, asc, sql } from "drizzle-orm";
+import { eq, isNotNull, isNull, and, asc, sql, inArray } from "drizzle-orm";
 import { choosePrimary, DupMember } from "@/lib/dedup";
 
 export const runtime = "nodejs";
@@ -53,6 +53,33 @@ export async function POST(req: NextRequest) {
   const { mediaId, decision } = await req.json();
   if (!mediaId || !["primary", "not_duplicate"].includes(decision)) {
     return new NextResponse("bad body", { status: 400 });
+  }
+
+  // when forcing a primary, drop other "primary" overrides in the same group
+  // so the indexer never sees two forced primaries for one dup group
+  if (decision === "primary") {
+    const target = await db
+      .select({ dupGroup: media.dupGroup })
+      .from(media)
+      .where(eq(media.id, mediaId))
+      .limit(1);
+    if (target[0]?.dupGroup) {
+      const siblings = await db
+        .select({ id: media.id })
+        .from(media)
+        .where(eq(media.dupGroup, target[0].dupGroup));
+      const siblingIds = siblings.map((r) => r.id).filter((x) => x !== mediaId);
+      if (siblingIds.length > 0) {
+        await db
+          .delete(dupOverrides)
+          .where(
+            and(
+              inArray(dupOverrides.mediaId, siblingIds),
+              eq(dupOverrides.decision, "primary"),
+            ),
+          );
+      }
+    }
   }
 
   await db
