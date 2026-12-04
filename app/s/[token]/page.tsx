@@ -16,7 +16,11 @@ export default async function SharePage({
     .where(and(eq(shares.token, token), isNull(shares.revokedAt)))
     .limit(1);
   if (rows.length === 0) notFound();
-  const albumRows = await db.select().from(albums).where(eq(albums.id, rows[0].albumId)).limit(1);
+  const albumRows = await db
+    .select()
+    .from(albums)
+    .where(eq(albums.id, rows[0].albumId))
+    .limit(1);
   if (albumRows.length === 0) notFound();
   const items = await db
     .select({
@@ -34,7 +38,11 @@ export default async function SharePage({
     <ShareAlbumClient
       title={albumRows[0].title}
       token={token}
-      items={items.map((i) => ({ ...i, takenAt: i.takenAt.toISOString(), source: "" }))}
+      items={items.map((i) => ({
+        ...i,
+        takenAt: i.takenAt.toISOString(),
+        source: "",
+      }))}
     />
   );
 }

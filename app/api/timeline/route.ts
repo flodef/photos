@@ -16,7 +16,10 @@ export async function GET(req: NextRequest) {
   const limit = Math.min(parseInt(sp.get("limit") || "200"), 500);
 
   const conds: SQL[] = [eq(media.isPrimary, true), isNull(media.deletedAt)];
-  if (source && ["phone", "whatsapp", "telegram", "takeout", "import"].includes(source)) {
+  if (
+    source &&
+    ["phone", "whatsapp", "telegram", "takeout", "import"].includes(source)
+  ) {
     conds.push(eq(media.source, source as never));
   }
   if (cursor) {
@@ -39,7 +42,9 @@ export async function GET(req: NextRequest) {
 
   const hasMore = rows.length > limit;
   const page = rows.slice(0, limit);
-  const nextCursor = hasMore ? page[page.length - 1].takenAt.toISOString() : null;
+  const nextCursor = hasMore
+    ? page[page.length - 1].takenAt.toISOString()
+    : null;
 
   return NextResponse.json({ items: page, nextCursor });
 }

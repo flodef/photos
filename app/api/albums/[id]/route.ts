@@ -15,7 +15,8 @@ export async function PATCH(req: NextRequest, { params }: Params) {
   const body = await req.json();
   const updates: Record<string, unknown> = { updatedAt: new Date() };
   if (typeof body.title === "string") updates.title = body.title.trim();
-  if (typeof body.coverMediaId === "string") updates.coverMediaId = body.coverMediaId;
+  if (typeof body.coverMediaId === "string")
+    updates.coverMediaId = body.coverMediaId;
   await db.update(albums).set(updates).where(eq(albums.id, id));
   return NextResponse.json({ ok: true });
 }

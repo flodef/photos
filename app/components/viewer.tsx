@@ -2,10 +2,20 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import {
-  IconX, IconChevronLeft, IconChevronRight, IconInfoCircle,
-  IconDownload, IconMapPin, IconLibraryPlus,
+  IconX,
+  IconChevronLeft,
+  IconChevronRight,
+  IconInfoCircle,
+  IconDownload,
+  IconMapPin,
+  IconLibraryPlus,
 } from "@tabler/icons-react";
-import { dayLabel, formatDuration, formatSize, SOURCE_LABELS } from "@/lib/format";
+import {
+  dayLabel,
+  formatDuration,
+  formatSize,
+  SOURCE_LABELS,
+} from "@/lib/format";
 import { AlbumPicker } from "./albumPicker";
 
 type MediaInfo = {
@@ -95,12 +105,20 @@ export function Viewer({
       }}
     >
       <div className="flex items-center gap-1 p-2 text-white">
-        <button aria-label="Fermer" onClick={() => router.push(backHref)} className="rounded-lg p-2 hover:bg-white/10">
+        <button
+          aria-label="Fermer"
+          onClick={() => router.push(backHref)}
+          className="rounded-lg p-2 hover:bg-white/10"
+        >
           <IconX size={22} />
         </button>
         <div className="ml-auto flex items-center">
           {!shareToken && (
-            <button aria-label="Ajouter à un album" onClick={() => setShowAlbumPicker(true)} className="rounded-lg p-2 hover:bg-white/10">
+            <button
+              aria-label="Ajouter à un album"
+              onClick={() => setShowAlbumPicker(true)}
+              className="rounded-lg p-2 hover:bg-white/10"
+            >
               <IconLibraryPlus size={22} />
             </button>
           )}
@@ -111,7 +129,11 @@ export function Viewer({
           >
             <IconDownload size={22} />
           </a>
-          <button aria-label="Informations" onClick={() => setShowInfo((v) => !v)} className="rounded-lg p-2 hover:bg-white/10">
+          <button
+            aria-label="Informations"
+            onClick={() => setShowInfo((v) => !v)}
+            className="rounded-lg p-2 hover:bg-white/10"
+          >
             <IconInfoCircle size={22} />
           </button>
         </div>
@@ -158,16 +180,38 @@ export function Viewer({
       {showInfo && m && (
         <div className="absolute inset-x-0 bottom-0 max-h-[60%] overflow-y-auto bg-black/85 p-4 text-sm text-gray-200 backdrop-blur sm:left-auto sm:w-80 sm:rounded-tl-2xl">
           <dl className="space-y-2">
-            <div><dt className="text-gray-500">Date</dt><dd>{dayLabel(new Date(m.takenAt))}</dd></div>
-            <div><dt className="text-gray-500">Source</dt><dd>{SOURCE_LABELS[m.source] ?? m.source}</dd></div>
+            <div>
+              <dt className="text-gray-500">Date</dt>
+              <dd>{dayLabel(new Date(m.takenAt))}</dd>
+            </div>
+            <div>
+              <dt className="text-gray-500">Source</dt>
+              <dd>{SOURCE_LABELS[m.source] ?? m.source}</dd>
+            </div>
             {m.width && m.height && (
-              <div><dt className="text-gray-500">Dimensions</dt><dd>{m.width} × {m.height}</dd></div>
+              <div>
+                <dt className="text-gray-500">Dimensions</dt>
+                <dd>
+                  {m.width} × {m.height}
+                </dd>
+              </div>
             )}
-            <div><dt className="text-gray-500">Taille</dt><dd>{formatSize(m.size)}</dd></div>
+            <div>
+              <dt className="text-gray-500">Taille</dt>
+              <dd>{formatSize(m.size)}</dd>
+            </div>
             {m.durationMs != null && (
-              <div><dt className="text-gray-500">Durée</dt><dd>{formatDuration(m.durationMs)}</dd></div>
+              <div>
+                <dt className="text-gray-500">Durée</dt>
+                <dd>{formatDuration(m.durationMs)}</dd>
+              </div>
             )}
-            {m.camera && <div><dt className="text-gray-500">Appareil</dt><dd>{m.camera}</dd></div>}
+            {m.camera && (
+              <div>
+                <dt className="text-gray-500">Appareil</dt>
+                <dd>{m.camera}</dd>
+              </div>
+            )}
             {m.lat != null && m.lon != null && (
               <div>
                 <dt className="text-gray-500">Position</dt>
@@ -183,14 +227,22 @@ export function Viewer({
                 </dd>
               </div>
             )}
-            {m.description && <div><dt className="text-gray-500">Description</dt><dd>{m.description}</dd></div>}
+            {m.description && (
+              <div>
+                <dt className="text-gray-500">Description</dt>
+                <dd>{m.description}</dd>
+              </div>
+            )}
             {info!.albums.length > 0 && (
               <div>
                 <dt className="text-gray-500">Albums</dt>
                 <dd>{info!.albums.map((a) => a.title).join(", ")}</dd>
               </div>
             )}
-            <div><dt className="text-gray-500">Fichier</dt><dd className="break-all text-xs">{m.path}</dd></div>
+            <div>
+              <dt className="text-gray-500">Fichier</dt>
+              <dd className="break-all text-xs">{m.path}</dd>
+            </div>
           </dl>
         </div>
       )}

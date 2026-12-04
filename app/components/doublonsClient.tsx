@@ -56,7 +56,9 @@ export function DoublonsClient() {
 
   return (
     <div className="p-3">
-      <h1 className="mb-3 text-xl font-semibold">Doublons ({groups.length} groupes)</h1>
+      <h1 className="mb-3 text-xl font-semibold">
+        Doublons ({groups.length} groupes)
+      </h1>
       {groups.length === 0 && (
         <p className="py-10 text-center text-gray-500">Aucun doublon détecté</p>
       )}
@@ -73,7 +75,12 @@ export function DoublonsClient() {
                 >
                   <div className="relative aspect-square overflow-hidden rounded-lg bg-surface-3">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={`/api/media/${m.id}/sm`} alt="" loading="lazy" className="size-full object-cover" />
+                    <img
+                      src={`/api/media/${m.id}/sm`}
+                      alt=""
+                      loading="lazy"
+                      className="size-full object-cover"
+                    />
                     {m.kind === "video" && (
                       <div className="absolute bottom-1 left-1 flex items-center gap-1 rounded-md bg-black/60 px-1 py-0.5 text-xs text-white">
                         <IconPlayerPlayFilled size={10} />
@@ -89,7 +96,8 @@ export function DoublonsClient() {
                   <div className="mt-1 space-y-0.5 text-xs text-gray-400">
                     <p>{SOURCE_LABELS[m.source] ?? m.source}</p>
                     <p>
-                      {m.width && m.height ? `${m.width}×${m.height}` : "?"} — {formatSize(m.size)}
+                      {m.width && m.height ? `${m.width}×${m.height}` : "?"} —{" "}
+                      {formatSize(m.size)}
                     </p>
                     <p>{new Date(m.takenAt).toLocaleDateString("fr-FR")}</p>
                     {m.isEdited && (

@@ -21,22 +21,62 @@ const FFMPEG = "/home/flo/bin/ffmpeg";
 const THUMB_BASE = "/home/flo/.cache/photos/thumbs";
 
 const PHOTO_EXT = new Set([
-  ".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif", ".tif", ".tiff", ".bmp", ".dng",
+  ".jpg",
+  ".jpeg",
+  ".png",
+  ".gif",
+  ".webp",
+  ".heic",
+  ".heif",
+  ".tif",
+  ".tiff",
+  ".bmp",
+  ".dng",
 ]);
 const VIDEO_EXT = new Set([
-  ".mp4", ".mov", ".3gp", ".mkv", ".avi", ".webm", ".mts", ".m4v", ".mpg", ".mpeg",
+  ".mp4",
+  ".mov",
+  ".3gp",
+  ".mkv",
+  ".avi",
+  ".webm",
+  ".mts",
+  ".m4v",
+  ".mpg",
+  ".mpeg",
 ]);
 
-const IGNORED_NAMES = new Set([".stfolder", ".stversions", ".stignore", ".nomedia"]);
+const IGNORED_NAMES = new Set([
+  ".stfolder",
+  ".stversions",
+  ".stignore",
+  ".nomedia",
+]);
 
 type SourceName = "phone" | "whatsapp" | "telegram" | "takeout";
 
 const ROOTS: { local: string; prefix: string; source: SourceName }[] = [
   { local: "/home/flo/Pictures/Phone", prefix: "phone", source: "phone" },
-  { local: "/home/flo/Pictures/WhatsApp", prefix: "whatsapp/pictures", source: "whatsapp" },
-  { local: "/home/flo/Videos/WhatsApp", prefix: "whatsapp/videos", source: "whatsapp" },
-  { local: "/home/flo/Pictures/Telegram", prefix: "telegram/pictures", source: "telegram" },
-  { local: "/home/flo/Videos/Telegram", prefix: "telegram/videos", source: "telegram" },
+  {
+    local: "/home/flo/Pictures/WhatsApp",
+    prefix: "whatsapp/pictures",
+    source: "whatsapp",
+  },
+  {
+    local: "/home/flo/Videos/WhatsApp",
+    prefix: "whatsapp/videos",
+    source: "whatsapp",
+  },
+  {
+    local: "/home/flo/Pictures/Telegram",
+    prefix: "telegram/pictures",
+    source: "telegram",
+  },
+  {
+    local: "/home/flo/Videos/Telegram",
+    prefix: "telegram/videos",
+    source: "telegram",
+  },
   { local: "/home/flo/Pictures/Google", prefix: "takeout", source: "takeout" },
 ];
 
@@ -47,6 +87,39 @@ const sourceFilter = process.env.INDEX_SOURCES
 const takeoutLimit = process.env.INDEX_TAKEOUT_LIMIT
   ? parseInt(process.env.INDEX_TAKEOUT_LIMIT)
   : null;
+
+function isTransientDbError(err: unknown): boolean {
+  const e = err as {
+    cause?: { code?: string; errno?: number; message?: string };
+    message?: string;
+  };
+  const code = e?.cause?.code;
+  const msg = (e?.cause?.message || e?.message || "").toLowerCase();
+  return (
+    code === "ETIMEOUT" ||
+    code === "ECONNRESET" ||
+    code === "ECONNREFUSED" ||
+    msg.includes("timeout") ||
+    msg.includes("fetch failed") ||
+    msg.includes("econnreset")
+  );
+}
+
+async function withRetry<T>(fn: () => Promise<T>, attempts = 4): Promise<T> {
+  let lastErr: unknown;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (!isTransientDbError(err) || i === attempts - 1) throw err;
+      const wait = 2000 * (i + 1);
+      log(`transient db error, retrying in ${wait / 1000}s...`);
+      await new Promise((r) => setTimeout(r, wait));
+    }
+  }
+  throw lastErr;
+}
 
 function log(...args: unknown[]) {
   console.log(`[${new Date().toISOString()}]`, ...args);
@@ -96,7 +169,9 @@ function sha256File(file: string): Promise<string> {
   });
 }
 
-async function dhashFromImage(input: ReturnType<typeof sharp>): Promise<bigint | null> {
+async function dhashFromImage(
+  input: ReturnType<typeof sharp>,
+): Promise<bigint | null> {
   try {
     const { data } = await input
       .clone()
@@ -127,10 +202,18 @@ function ffprobeVideo(file: string): {
 } | null {
   try {
     const out = execFileSync(FFPROBE, [
-      "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", file,
+      "-v",
+      "quiet",
+      "-print_format",
+      "json",
+      "-show_format",
+      "-show_streams",
+      file,
     ]).toString();
     const j = JSON.parse(out);
-    const vstream = (j.streams || []).find((s: { codec_type: string }) => s.codec_type === "video");
+    const vstream = (j.streams || []).find(
+      (s: { codec_type: string }) => s.codec_type === "video",
+    );
     let creationTime: Date | undefined;
     const tags = { ...(j.format?.tags || {}), ...(vstream?.tags || {}) };
     const ct = tags.creation_time || tags["com.apple.quicktime.creationdate"];
@@ -141,7 +224,9 @@ function ffprobeVideo(file: string): {
     return {
       width: vstream?.width,
       height: vstream?.height,
-      durationMs: j.format?.duration ? Math.round(parseFloat(j.format.duration) * 1000) : undefined,
+      durationMs: j.format?.duration
+        ? Math.round(parseFloat(j.format.duration) * 1000)
+        : undefined,
       creationTime,
     };
   } catch {
@@ -198,10 +283,20 @@ function findSidecar(dirFiles: Set<string>, mediaName: string): string | null {
   const variants: string[] = [base];
   // for name(1).jpg, Google writes name.jpg(1).json or name.supplemental-metadata(1).json
   if (parenMatch) {
-    variants.push(`${parenMatch[1]}(${parenMatch[2]})${ext}`.replace(`(${parenMatch[2]})`, "") + ext);
+    variants.push(
+      `${parenMatch[1]}(${parenMatch[2]})${ext}`.replace(
+        `(${parenMatch[2]})`,
+        "",
+      ) + ext,
+    );
   }
 
-  const jsonSuffixes = [".supplemental-metadata.json", ".supplemental-metadat.json", ".supplemental-meta.json", ".json"];
+  const jsonSuffixes = [
+    ".supplemental-metadata.json",
+    ".supplemental-metadat.json",
+    ".supplemental-meta.json",
+    ".json",
+  ];
 
   for (const v of [base, noExt]) {
     for (const suf of jsonSuffixes) {
@@ -253,15 +348,34 @@ function findSidecar(dirFiles: Set<string>, mediaName: string): string | null {
 }
 
 const MIME_MAP: Record<string, string> = {
-  ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif",
-  ".webp": "image/webp", ".heic": "image/heic", ".heif": "image/heif",
-  ".tif": "image/tiff", ".tiff": "image/tiff", ".bmp": "image/bmp", ".dng": "image/x-adobe-dng",
-  ".mp4": "video/mp4", ".mov": "video/quicktime", ".3gp": "video/3gpp", ".mkv": "video/x-matroska",
-  ".avi": "video/x-msvideo", ".webm": "video/webm", ".mts": "video/mp2t", ".m4v": "video/x-m4v",
-  ".mpg": "video/mpeg", ".mpeg": "video/mpeg",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".png": "image/png",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".heic": "image/heic",
+  ".heif": "image/heif",
+  ".tif": "image/tiff",
+  ".tiff": "image/tiff",
+  ".bmp": "image/bmp",
+  ".dng": "image/x-adobe-dng",
+  ".mp4": "video/mp4",
+  ".mov": "video/quicktime",
+  ".3gp": "video/3gpp",
+  ".mkv": "video/x-matroska",
+  ".avi": "video/x-msvideo",
+  ".webm": "video/webm",
+  ".mts": "video/mp2t",
+  ".m4v": "video/x-m4v",
+  ".mpg": "video/mpeg",
+  ".mpeg": "video/mpeg",
 };
 
-async function makeThumbs(id: string, file: string, kind: "photo" | "video"): Promise<boolean> {
+async function makeThumbs(
+  id: string,
+  file: string,
+  kind: "photo" | "video",
+): Promise<boolean> {
   const smDir = path.join(THUMB_BASE, "sm");
   const lgDir = path.join(THUMB_BASE, "lg");
   fs.mkdirSync(smDir, { recursive: true });
@@ -275,8 +389,16 @@ async function makeThumbs(id: string, file: string, kind: "photo" | "video"): Pr
   async function trySharp(src: string): Promise<boolean> {
     try {
       const img = sharp(src, { failOn: "none" }).rotate();
-      await img.clone().resize(360, 360, { fit: "inside", withoutEnlargement: true }).webp({ quality: 72 }).toFile(smOut);
-      await img.clone().resize(1920, 1920, { fit: "inside", withoutEnlargement: true }).webp({ quality: 80 }).toFile(lgOut);
+      await img
+        .clone()
+        .resize(360, 360, { fit: "inside", withoutEnlargement: true })
+        .webp({ quality: 72 })
+        .toFile(smOut);
+      await img
+        .clone()
+        .resize(1920, 1920, { fit: "inside", withoutEnlargement: true })
+        .webp({ quality: 80 })
+        .toFile(lgOut);
       return true;
     } catch {
       return false;
@@ -287,7 +409,22 @@ async function makeThumbs(id: string, file: string, kind: "photo" | "video"): Pr
     tmpFrame = path.join("/tmp", `photos-frame-${id}.jpg`);
     for (const ts of ["1", "0"]) {
       try {
-        execFileSync(FFMPEG, ["-y", "-ss", ts, "-i", file, "-frames:v", "1", "-q:v", "3", tmpFrame], { stdio: "pipe" });
+        execFileSync(
+          FFMPEG,
+          [
+            "-y",
+            "-ss",
+            ts,
+            "-i",
+            file,
+            "-frames:v",
+            "1",
+            "-q:v",
+            "3",
+            tmpFrame,
+          ],
+          { stdio: "pipe" },
+        );
         if (fs.existsSync(tmpFrame) && fs.statSync(tmpFrame).size > 0) break;
       } catch {
         // try next timestamp
@@ -304,7 +441,11 @@ async function makeThumbs(id: string, file: string, kind: "photo" | "video"): Pr
     // HEIC etc: fall back to ffmpeg conversion
     tmpFrame = tmpFrame || path.join("/tmp", `photos-frame-${id}.jpg`);
     try {
-      execFileSync(FFMPEG, ["-y", "-i", file, "-frames:v", "1", "-q:v", "3", tmpFrame], { stdio: "pipe" });
+      execFileSync(
+        FFMPEG,
+        ["-y", "-i", file, "-frames:v", "1", "-q:v", "3", tmpFrame],
+        { stdio: "pipe" },
+      );
       if (fs.existsSync(tmpFrame) && fs.statSync(tmpFrame).size > 0) {
         ok = await trySharp(tmpFrame);
       }
@@ -320,20 +461,22 @@ async function processFile(
   f: FoundFile,
   sidecarByDir: Map<string, Set<string>>,
 ): Promise<{ status: "inserted" | "skipped" | "error"; id?: string }> {
-  const existing = await db
-    .select({ id: media.id, size: media.size, mtime: media.mtime })
-    .from(media)
-    .where(eq(media.path, f.boxPath))
-    .limit(1);
-  if (
-    existing.length > 0 &&
-    existing[0].size === f.size &&
-    existing[0].mtime.getTime() === f.mtime.getTime()
-  ) {
-    return { status: "skipped", id: existing[0].id };
-  }
-
   try {
+    const existing = await withRetry(() =>
+      db
+        .select({ id: media.id, size: media.size, mtime: media.mtime })
+        .from(media)
+        .where(eq(media.path, f.boxPath))
+        .limit(1),
+    );
+    if (
+      existing.length > 0 &&
+      existing[0].size === f.size &&
+      existing[0].mtime.getTime() === f.mtime.getTime()
+    ) {
+      return { status: "skipped", id: existing[0].id };
+    }
+
     const ext = path.extname(f.absPath).toLowerCase();
     const sha = await sha256File(f.absPath);
 
@@ -354,8 +497,18 @@ async function processFile(
       try {
         const ex = await exifr.parse(f.absPath, {
           pick: [
-            "DateTimeOriginal", "CreateDate", "ModifyDate", "latitude", "longitude",
-            "Make", "Model", "ExifImageWidth", "ExifImageHeight", "ImageWidth", "ImageHeight", "Orientation",
+            "DateTimeOriginal",
+            "CreateDate",
+            "ModifyDate",
+            "latitude",
+            "longitude",
+            "Make",
+            "Model",
+            "ExifImageWidth",
+            "ExifImageHeight",
+            "ImageWidth",
+            "ImageHeight",
+            "Orientation",
           ],
         });
         if (ex) {
@@ -365,7 +518,10 @@ async function processFile(
             takenAtSource = "exif";
           }
           if (ex.ModifyDate instanceof Date) modifyDate = ex.ModifyDate;
-          if (typeof ex.latitude === "number" && typeof ex.longitude === "number") {
+          if (
+            typeof ex.latitude === "number" &&
+            typeof ex.longitude === "number"
+          ) {
             if (!(ex.latitude === 0 && ex.longitude === 0)) {
               lat = ex.latitude;
               lon = ex.longitude;
@@ -373,7 +529,11 @@ async function processFile(
           }
           const make = (ex.Make || "").trim();
           const model = (ex.Model || "").trim();
-          if (make || model) camera = [make, model].filter(Boolean).join(" ").replace(/\s+/g, " ");
+          if (make || model)
+            camera = [make, model]
+              .filter(Boolean)
+              .join(" ")
+              .replace(/\s+/g, " ");
           width = ex.ExifImageWidth || ex.ImageWidth;
           height = ex.ExifImageHeight || ex.ImageHeight;
           // orientation correction: swap dims for rotated 90/270
@@ -425,7 +585,11 @@ async function processFile(
               takenAtSource = "sidecar";
             }
           }
-          if (sc.geoData && typeof sc.geoData.latitude === "number" && typeof sc.geoData.longitude === "number") {
+          if (
+            sc.geoData &&
+            typeof sc.geoData.latitude === "number" &&
+            typeof sc.geoData.longitude === "number"
+          ) {
             if (!(sc.geoData.latitude === 0 && sc.geoData.longitude === 0)) {
               lat = lat ?? sc.geoData.latitude;
               lon = lon ?? sc.geoData.longitude;
@@ -449,7 +613,9 @@ async function processFile(
     }
 
     const name = path.basename(f.absPath);
-    let isEdited = /-(edited|modifié|modifie)\./i.test(name) || /-(edited|modifié|modifie)\(\d+\)\./i.test(name);
+    let isEdited =
+      /-(edited|modifié|modifie)\./i.test(name) ||
+      /-(edited|modifié|modifie)\(\d+\)\./i.test(name);
     if (!isEdited && modifyDate && takenAtSource === "exif") {
       if (modifyDate.getTime() - takenAt.getTime() > 60_000) isEdited = true;
     }
@@ -483,7 +649,10 @@ async function processFile(
       await db.update(media).set(values).where(eq(media.id, id));
       mediaId = id;
     } else {
-      const inserted = await db.insert(media).values(values).returning({ id: media.id });
+      const inserted = await db
+        .insert(media)
+        .values(values)
+        .returning({ id: media.id });
       mediaId = inserted[0].id;
     }
 
@@ -532,7 +701,9 @@ async function dedupe() {
   const overrides = await db.select().from(dupOverrides);
   const overrideMap = new Map(overrides.map((o) => [o.mediaId, o.decision]));
   const excluded = new Set(
-    overrides.filter((o) => o.decision === "not_duplicate").map((o) => o.mediaId),
+    overrides
+      .filter((o) => o.decision === "not_duplicate")
+      .map((o) => o.mediaId),
   );
 
   type Row = (typeof all)[number];
@@ -583,7 +754,9 @@ async function dedupe() {
   }
 
   // near-duplicates via phash
-  const withPhash = eligible.filter((m) => m.phash !== null && !assigned.has(m.id));
+  const withPhash = eligible.filter(
+    (m) => m.phash !== null && !assigned.has(m.id),
+  );
   for (let i = 0; i < withPhash.length; i++) {
     for (let j = i + 1; j < withPhash.length; j++) {
       const a = withPhash[i];
@@ -613,13 +786,18 @@ async function dedupe() {
   }
 
   // clear old grouping then write new
-  await db.update(media).set({ dupGroup: null, isPrimary: true }).where(isNull(media.deletedAt));
+  await db
+    .update(media)
+    .set({ dupGroup: null, isPrimary: true })
+    .where(isNull(media.deletedAt));
   const crypto = await import("crypto");
   for (const [key, members] of groups) {
     if (members.length < 2) continue;
     const groupUuid = crypto.createHash("md5").update(key).digest("hex");
     const uuid = `${groupUuid.slice(0, 8)}-${groupUuid.slice(8, 12)}-${groupUuid.slice(12, 16)}-${groupUuid.slice(16, 20)}-${groupUuid.slice(20, 32)}`;
-    const forcedPrimary = members.find((m) => overrideMap.get(m.id) === "primary");
+    const forcedPrimary = members.find(
+      (m) => overrideMap.get(m.id) === "primary",
+    );
     const primary = forcedPrimary || choosePrimary(members);
     for (const m of members) {
       await db
@@ -634,7 +812,12 @@ async function dedupe() {
 async function takeoutAlbums() {
   log("building takeout albums...");
   const takeoutRows = await db
-    .select({ id: media.id, path: media.path, takenAt: media.takenAt, isPrimary: media.isPrimary })
+    .select({
+      id: media.id,
+      path: media.path,
+      takenAt: media.takenAt,
+      isPrimary: media.isPrimary,
+    })
     .from(media)
     .where(sql`${media.source} = 'takeout' AND ${media.deletedAt} IS NULL`);
 
@@ -650,7 +833,11 @@ async function takeoutAlbums() {
 
   for (const [folder, rows] of byFolder) {
     let title = folder;
-    const metaPath = path.join("/home/flo/Pictures/Google", folder, "metadata.json");
+    const metaPath = path.join(
+      "/home/flo/Pictures/Google",
+      folder,
+      "metadata.json",
+    );
     try {
       const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
       if (meta?.albumData?.title) title = meta.albumData.title;
@@ -658,25 +845,39 @@ async function takeoutAlbums() {
     } catch {
       // no metadata
     }
-    const existing = await db.select().from(albums).where(eq(albums.takeoutFolder, folder)).limit(1);
+    const existing = await db
+      .select()
+      .from(albums)
+      .where(eq(albums.takeoutFolder, folder))
+      .limit(1);
     let albumId: string;
     if (existing.length > 0) {
       albumId = existing[0].id;
-      await db.update(albums).set({ title, updatedAt: new Date() }).where(eq(albums.id, albumId));
+      await db
+        .update(albums)
+        .set({ title, updatedAt: new Date() })
+        .where(eq(albums.id, albumId));
       await db.delete(albumMedia).where(eq(albumMedia.albumId, albumId));
     } else {
-      const ins = await db.insert(albums).values({ title, kind: "takeout", takeoutFolder: folder }).returning({ id: albums.id });
+      const ins = await db
+        .insert(albums)
+        .values({ title, kind: "takeout", takeoutFolder: folder })
+        .returning({ id: albums.id });
       albumId = ins[0].id;
     }
     if (rows.length > 0) {
-      await db.insert(albumMedia).values(
-        rows.map((r) => ({ albumId, mediaId: r.id })),
-      ).onConflictDoNothing();
+      await db
+        .insert(albumMedia)
+        .values(rows.map((r) => ({ albumId, mediaId: r.id })))
+        .onConflictDoNothing();
       const primarySorted = rows
         .filter((r) => r.isPrimary)
         .sort((a, b) => a.takenAt.getTime() - b.takenAt.getTime());
       const cover = primarySorted[0] || rows[0];
-      await db.update(albums).set({ coverMediaId: cover.id }).where(eq(albums.id, albumId));
+      await db
+        .update(albums)
+        .set({ coverMediaId: cover.id })
+        .where(eq(albums.id, albumId));
     }
   }
   log(`takeout albums done: ${byFolder.size}`);
@@ -721,7 +922,9 @@ async function main() {
   log(`found ${found.length} media files`);
 
   const sidecarByDir = new Map<string, Set<string>>();
-  let inserted = 0, skipped = 0, errors = 0;
+  let inserted = 0,
+    skipped = 0,
+    errors = 0;
   const CONCURRENCY = 4;
   let idx = 0;
   async function worker() {
@@ -732,7 +935,9 @@ async function main() {
       else if (r.status === "skipped") skipped++;
       else errors++;
       if ((inserted + skipped + errors) % 200 === 0) {
-        log(`progress: ${inserted + skipped + errors}/${found.length} (inserted ${inserted}, skipped ${skipped}, errors ${errors})`);
+        log(
+          `progress: ${inserted + skipped + errors}/${found.length} (inserted ${inserted}, skipped ${skipped}, errors ${errors})`,
+        );
       }
     }
   }
@@ -780,7 +985,9 @@ async function main() {
   // sync thumbs to the box
   log("syncing thumbs to storagebox...");
   try {
-    execSync(`rsync -a --delete ${THUMB_BASE}/ storagebox:photos/.thumbs/`, { stdio: "pipe" });
+    execSync(`rsync -a --delete ${THUMB_BASE}/ storagebox:photos/.thumbs/`, {
+      stdio: "pipe",
+    });
     log("thumbs synced");
   } catch (e) {
     console.error("thumbs rsync failed:", (e as Error).message);
