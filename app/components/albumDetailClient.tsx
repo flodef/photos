@@ -4,7 +4,14 @@ import { useRouter } from "next/navigation";
 import { MediaTile, useSelection, GridMedia } from "./mediaGrid";
 import { Button } from "./button";
 import { Input } from "./input";
-import { IconShare, IconTrash, IconCheck, IconCopy } from "@tabler/icons-react";
+import {
+  IconShare,
+  IconTrash,
+  IconCheck,
+  IconCopy,
+  IconArrowLeft,
+} from "@tabler/icons-react";
+import Link from "next/link";
 
 type Album = {
   id: string;
@@ -98,6 +105,14 @@ export function AlbumDetailClient({
   return (
     <div className="p-3">
       <div className="mb-3 flex flex-wrap items-center gap-2">
+        <Link
+          href="/albums"
+          aria-label="Retour aux albums"
+          className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-sm text-gray-400 transition hover:text-gray-200"
+        >
+          <IconArrowLeft size={18} />
+          <span className="hidden sm:inline">Albums</span>
+        </Link>
         {editing ? (
           <>
             <Input

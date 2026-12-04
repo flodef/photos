@@ -3,6 +3,7 @@ import { auth } from "@/lib/auth";
 import { db } from "@/db";
 import { media } from "@/db/schema";
 import { and, eq, isNull, desc, or, sql, SQL } from "drizzle-orm";
+import { annotateSynced } from "@/lib/syncstatus";
 
 export const runtime = "nodejs";
 
@@ -45,6 +46,9 @@ export async function GET(req: NextRequest) {
       durationMs: media.durationMs,
       hasThumbs: media.hasThumbs,
       source: media.source,
+      path: media.path,
+      createdAt: media.createdAt,
+      mtime: media.mtime,
     })
     .from(media)
     .where(and(...conds))
@@ -58,5 +62,5 @@ export async function GET(req: NextRequest) {
     ? `${last.takenAt.toISOString()}|${last.id}`
     : null;
 
-  return NextResponse.json({ items: page, nextCursor });
+  return NextResponse.json({ items: await annotateSynced(page), nextCursor });
 }

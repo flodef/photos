@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
+import { invalidateDataCache } from "@/lib/swCache";
 import {
   IconX,
   IconChevronLeft,
@@ -9,6 +10,9 @@ import {
   IconDownload,
   IconMapPin,
   IconLibraryPlus,
+  IconTrash,
+  IconCloudCheck,
+  IconCloudUpload,
 } from "@tabler/icons-react";
 import {
   dayLabel,
@@ -32,6 +36,7 @@ type MediaInfo = {
   description: string | null;
   source: string;
   path: string;
+  synced?: boolean;
 };
 
 export function Viewer({
@@ -89,6 +94,19 @@ export function Viewer({
 
   const m = info?.media;
 
+  async function remove() {
+    if (
+      !confirm(
+        "Supprimer définitivement ? Elle sera effacée du PC, du téléphone et de la box (corbeille 7 jours).",
+      )
+    )
+      return;
+    await fetch(`/api/media/${id}/delete`, { method: "POST" });
+    invalidateDataCache();
+    router.push(backHref);
+    router.refresh();
+  }
+
   return (
     <div
       className="fixed inset-0 z-40 flex flex-col bg-black"
@@ -114,13 +132,22 @@ export function Viewer({
         </button>
         <div className="ml-auto flex items-center">
           {!shareToken && (
-            <button
-              aria-label="Ajouter à un album"
-              onClick={() => setShowAlbumPicker(true)}
-              className="rounded-lg p-2 hover:bg-white/10"
-            >
-              <IconLibraryPlus size={22} />
-            </button>
+            <>
+              <button
+                aria-label="Ajouter à un album"
+                onClick={() => setShowAlbumPicker(true)}
+                className="rounded-lg p-2 hover:bg-white/10"
+              >
+                <IconLibraryPlus size={22} />
+              </button>
+              <button
+                aria-label="Supprimer"
+                onClick={remove}
+                className="rounded-lg p-2 text-red-400 hover:bg-white/10"
+              >
+                <IconTrash size={22} />
+              </button>
+            </>
           )}
           <a
             aria-label="Télécharger"
@@ -187,6 +214,22 @@ export function Viewer({
             <div>
               <dt className="text-gray-500">Source</dt>
               <dd>{SOURCE_LABELS[m.source] ?? m.source}</dd>
+            </div>
+            <div>
+              <dt className="text-gray-500">Sauvegarde</dt>
+              <dd className="flex items-center gap-1">
+                {m.synced ? (
+                  <>
+                    <IconCloudCheck size={16} className="text-green-400" />
+                    Sauvegardée sur la box
+                  </>
+                ) : (
+                  <>
+                    <IconCloudUpload size={16} className="text-amber-400" />
+                    Pas encore sur la box (synchro en cours)
+                  </>
+                )}
+              </dd>
             </div>
             {m.width && m.height && (
               <div>

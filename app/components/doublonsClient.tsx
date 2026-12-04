@@ -1,8 +1,14 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "./button";
 import { formatSize, formatDuration, SOURCE_LABELS } from "@/lib/format";
-import { IconPlayerPlayFilled, IconStar, IconEdit } from "@tabler/icons-react";
+import { invalidateDataCache } from "@/lib/swCache";
+import {
+  IconPlayerPlayFilled,
+  IconStar,
+  IconEdit,
+  IconTrash,
+} from "@tabler/icons-react";
 
 type Member = {
   id: string;
@@ -20,20 +26,70 @@ type Member = {
 
 type Group = { groupId: string; primaryId: string; members: Member[] };
 
+function dropMember(groups: Group[], mediaId: string): Group[] {
+  return groups
+    .map((g) => ({
+      ...g,
+      members: g.members.filter((m) => m.id !== mediaId),
+    }))
+    .filter((g) => g.members.length > 1);
+}
+
 export function DoublonsClient() {
   const [groups, setGroups] = useState<Group[] | null>(null);
+  const [total, setTotal] = useState<number | null>(null);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const sentinel = useRef<HTMLDivElement>(null);
 
-  async function load() {
-    const res = await fetch("/api/dupes");
-    const data = await res.json();
-    setGroups(data.groups ?? []);
-  }
+  const load = useCallback(
+    async (cur: string | null) => {
+      if (loading) return;
+      setLoading(true);
+      const res = await fetch(`/api/dupes${cur ? `?cursor=${cur}` : ""}`);
+      const data = await res.json();
+      const batch: Group[] = data.groups ?? [];
+      setGroups((prev) => {
+        const seen = new Set((prev ?? []).map((g) => g.groupId));
+        return [...(prev ?? []), ...batch.filter((g) => !seen.has(g.groupId))];
+      });
+      if (data.total !== undefined) setTotal(data.total);
+      setCursor(data.nextCursor);
+      setLoading(false);
+    },
+    [loading],
+  );
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    load();
+    load(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    const el = sentinel.current;
+    if (!el) return;
+    const obs = new IntersectionObserver((entries) => {
+      if (entries[0].isIntersecting && cursor && !loading) load(cursor);
+    });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [cursor, loading, load]);
+
+  async function remove(mediaId: string) {
+    if (
+      !confirm(
+        "Supprimer définitivement cette photo ? Elle sera effacée du PC, du téléphone et de la box (corbeille 7 jours).",
+      )
+    )
+      return;
+    setBusy(mediaId + "delete");
+    await fetch(`/api/media/${mediaId}/delete`, { method: "POST" });
+    invalidateDataCache();
+    setGroups((prev) => (prev ? dropMember(prev, mediaId) : prev));
+    setBusy(null);
+  }
 
   async function act(mediaId: string, decision: "primary" | "not_duplicate") {
     setBusy(mediaId + decision);
@@ -42,7 +98,22 @@ export function DoublonsClient() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ mediaId, decision }),
     });
-    await load();
+    invalidateDataCache();
+    if (decision === "not_duplicate") {
+      setGroups((prev) => (prev ? dropMember(prev, mediaId) : prev));
+    } else {
+      setGroups((prev) =>
+        prev
+          ? prev.map((g) => ({
+              ...g,
+              members: g.members.map((m) => ({
+                ...m,
+                isPrimary: m.id === mediaId ? true : g.members.some((x) => x.id === mediaId) ? false : m.isPrimary,
+              })),
+            }))
+          : prev,
+      );
+    }
     setBusy(null);
   }
 
@@ -57,7 +128,7 @@ export function DoublonsClient() {
   return (
     <div className="p-3">
       <h1 className="mb-3 text-xl font-semibold">
-        Doublons ({groups.length} groupes)
+        Doublons{total !== null ? ` (${total} groupes)` : ""}
       </h1>
       {groups.length === 0 && (
         <p className="py-10 text-center text-gray-500">Aucun doublon détecté</p>
@@ -125,6 +196,14 @@ export function DoublonsClient() {
                     >
                       Pas un doublon
                     </Button>
+                    <Button
+                      variant="danger"
+                      loading={busy === m.id + "delete"}
+                      onClick={() => remove(m.id)}
+                      className="!px-2 !py-1 text-xs"
+                    >
+                      <IconTrash size={12} /> Supprimer
+                    </Button>
                   </div>
                 </div>
               ))}
@@ -132,6 +211,17 @@ export function DoublonsClient() {
           </div>
         ))}
       </div>
+      <div ref={sentinel} className="h-4" />
+      {loading && (
+        <div className="flex justify-center py-6">
+          <span className="size-6 animate-spin rounded-full border-2 border-white/20 border-t-primary" />
+        </div>
+      )}
+      {!cursor && groups.length > 0 && !loading && (
+        <p className="py-6 text-center text-sm text-gray-500">
+          Tous les doublons sont chargés
+        </p>
+      )}
     </div>
   );
 }

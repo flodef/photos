@@ -1,7 +1,11 @@
 "use client";
 import { useState, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { IconPlayerPlayFilled, IconCheck } from "@tabler/icons-react";
+import {
+  IconPlayerPlayFilled,
+  IconCheck,
+  IconCloudUpload,
+} from "@tabler/icons-react";
 import { formatDuration } from "@/lib/format";
 
 export type GridMedia = {
@@ -10,6 +14,7 @@ export type GridMedia = {
   takenAt: string;
   durationMs: number | null;
   source?: string;
+  synced?: boolean;
 };
 
 export function MediaTile({
@@ -74,6 +79,14 @@ export function MediaTile({
         className="size-full object-cover"
         draggable={false}
       />
+      {item.synced === false && (
+        <div
+          title="Pas encore sauvegardée sur la box"
+          className="absolute left-1 top-1 rounded-md bg-black/60 p-1 text-amber-400"
+        >
+          <IconCloudUpload size={14} />
+        </div>
+      )}
       {item.kind === "video" && (
         <div className="absolute bottom-1 left-1 flex items-center gap-1 rounded-md bg-black/60 px-1.5 py-0.5 text-xs text-white">
           <IconPlayerPlayFilled size={12} />
@@ -82,6 +95,7 @@ export function MediaTile({
       )}
       <button
         type="button"
+        hidden={!selectable}
         aria-label="Sélectionner"
         onClick={(e) => {
           e.stopPropagation();

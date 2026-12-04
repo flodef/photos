@@ -1,17 +1,26 @@
 "use client";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
 import {
   IconPhoto,
   IconAlbum,
   IconCopy,
   IconLogout,
+  IconDeviceMobile,
 } from "@tabler/icons-react";
 import { authClient } from "@/lib/auth-client";
 
 export function AppHeader() {
   const pathname = usePathname();
   const router = useRouter();
+  const [phonePending, setPhonePending] = useState(0);
+  useEffect(() => {
+    fetch("/api/sync-status")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => d && setPhonePending(d.phonePending ?? 0))
+      .catch(() => {});
+  }, [pathname]);
   const links = [
     { href: "/", label: "Photos", icon: IconPhoto },
     { href: "/albums", label: "Albums", icon: IconAlbum },
@@ -36,8 +45,17 @@ export function AppHeader() {
           <span className="hidden sm:inline">{l.label}</span>
         </Link>
       ))}
+      {phonePending > 0 && (
+        <span
+          title={`${phonePending} fichier(s) sur le téléphone pas encore synchronisés vers le PC`}
+          className="ml-auto flex items-center gap-1 rounded-lg bg-amber-500/15 px-2 py-1 text-xs text-amber-400"
+        >
+          <IconDeviceMobile size={14} />
+          {phonePending} en attente
+        </span>
+      )}
       <button
-        className="ml-auto rounded-lg p-1.5 text-gray-400 hover:text-gray-200"
+        className={`${phonePending > 0 ? "" : "ml-auto"} rounded-lg p-1.5 text-gray-400 hover:text-gray-200`}
         aria-label="Se déconnecter"
         onClick={async () => {
           await authClient.signOut();

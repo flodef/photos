@@ -3,6 +3,7 @@ import { redirect, notFound } from "next/navigation";
 import { db } from "@/db";
 import { albums, albumMedia, media } from "@/db/schema";
 import { eq, asc } from "drizzle-orm";
+import { annotateSynced } from "@/lib/syncstatus";
 import { AppHeader } from "@/app/components/appHeader";
 import { AlbumDetailClient } from "@/app/components/albumDetailClient";
 
@@ -23,6 +24,9 @@ export default async function AlbumPage({
       takenAt: media.takenAt,
       durationMs: media.durationMs,
       source: media.source,
+      path: media.path,
+      createdAt: media.createdAt,
+      mtime: media.mtime,
     })
     .from(albumMedia)
     .innerJoin(media, eq(media.id, albumMedia.mediaId))
@@ -34,9 +38,10 @@ export default async function AlbumPage({
       <AppHeader />
       <AlbumDetailClient
         album={rows[0]}
-        items={items.map((i) => ({
+        items={(await annotateSynced(items)).map((i) => ({
           ...i,
           takenAt: i.takenAt.toISOString(),
+          mtime: i.mtime.toISOString(),
         }))}
       />
     </>

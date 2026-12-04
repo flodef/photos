@@ -7,44 +7,89 @@ import { choosePrimary, DupMember } from "@/lib/dedup";
 
 export const runtime = "nodejs";
 
+const PAGE_GROUPS = 30;
+
 export async function GET(req: NextRequest) {
   const session = await auth.api.getSession({ headers: req.headers });
   if (!session) return new NextResponse("unauthorized", { status: 401 });
 
+  // keyset pagination on the group id: stable even when groups disappear
+  // after user actions (keep/delete), unlike offset pagination.
+  const cursor = req.nextUrl.searchParams.get("cursor");
+
+  const groupRows = await db
+    .selectDistinct({ dupGroup: media.dupGroup })
+    .from(media)
+    .where(
+      and(
+        isNotNull(media.dupGroup),
+        isNull(media.deletedAt),
+        cursor ? sql`${media.dupGroup} > ${cursor}` : undefined,
+      ),
+    )
+    .orderBy(asc(media.dupGroup))
+    .limit(PAGE_GROUPS + 1);
+
+  const groupIds = groupRows.map((r) => r.dupGroup!);
+  const hasMore = groupIds.length > PAGE_GROUPS;
+  const pageIds = groupIds.slice(0, PAGE_GROUPS);
+  if (pageIds.length === 0) {
+    return NextResponse.json({ groups: [], nextCursor: null, total: 0 });
+  }
+
+  let total: number | undefined;
+  if (!cursor) {
+    const c = await db
+      .select({ n: sql<number>`count(distinct ${media.dupGroup})` })
+      .from(media)
+      .where(and(isNotNull(media.dupGroup), isNull(media.deletedAt)));
+    total = Number(c[0]?.n ?? 0);
+  }
+
   const rows = await db
     .select()
     .from(media)
-    .where(and(isNotNull(media.dupGroup), isNull(media.deletedAt)))
+    .where(
+      and(
+        inArray(media.dupGroup, pageIds),
+        isNull(media.deletedAt),
+      ),
+    )
     .orderBy(asc(media.dupGroup), asc(media.takenAt));
 
   const groups = new Map<string, typeof rows>();
+  for (const id of pageIds) groups.set(id, []);
   for (const r of rows) {
-    const g = r.dupGroup!;
-    if (!groups.has(g)) groups.set(g, []);
-    groups.get(g)!.push(r);
+    groups.get(r.dupGroup!)?.push(r);
   }
 
-  const result = [...groups.entries()].map(([groupId, members]) => {
-    const primary = choosePrimary(members as unknown as DupMember[]);
-    return {
-      groupId,
-      primaryId: members.find((m) => m.isPrimary)?.id ?? primary?.id,
-      members: members.map((m) => ({
-        id: m.id,
-        path: m.path,
-        source: m.source,
-        kind: m.kind,
-        width: m.width,
-        height: m.height,
-        size: m.size,
-        takenAt: m.takenAt,
-        isEdited: m.isEdited,
-        isPrimary: m.isPrimary,
-      })),
-    };
-  });
+  const result = [...groups.entries()]
+    .filter(([, members]) => members.length > 1)
+    .map(([groupId, members]) => {
+      const primary = choosePrimary(members as unknown as DupMember[]);
+      return {
+        groupId,
+        primaryId: members.find((m) => m.isPrimary)?.id ?? primary?.id,
+        members: members.map((m) => ({
+          id: m.id,
+          path: m.path,
+          source: m.source,
+          kind: m.kind,
+          width: m.width,
+          height: m.height,
+          size: m.size,
+          takenAt: m.takenAt,
+          isEdited: m.isEdited,
+          isPrimary: m.isPrimary,
+        })),
+      };
+    });
 
-  return NextResponse.json({ groups: result });
+  return NextResponse.json({
+    groups: result,
+    nextCursor: hasMore ? pageIds[pageIds.length - 1] : null,
+    total,
+  });
 }
 
 export async function POST(req: NextRequest) {

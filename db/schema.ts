@@ -203,3 +203,24 @@ export const verification = pgTable("verification", {
     .notNull()
     .defaultNow(),
 });
+
+export const syncState = pgTable("sync_state", {
+  prefix: text("prefix").primaryKey(),
+  lastSyncAt: timestamp("last_sync_at", { withTimezone: true }),
+  phonePending: integer("phone_pending").notNull().default(0),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+
+export const deletionRequests = pgTable("deletion_requests", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  mediaId: uuid("media_id")
+    .notNull()
+    .references(() => media.id, { onDelete: "cascade" }),
+  requestedAt: timestamp("requested_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+  processedAt: timestamp("processed_at", { withTimezone: true }),
+  error: text("error"),
+});

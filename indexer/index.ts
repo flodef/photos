@@ -16,8 +16,6 @@ function phashParam(h: bigint | null): unknown {
   return signed.toString();
 }
 
-const FFPROBE = "/home/flo/bin/ffprobe";
-const FFMPEG = "/home/flo/bin/ffmpeg";
 const THUMB_BASE = "/home/flo/.cache/photos/thumbs";
 
 const PHOTO_EXT = new Set([
@@ -53,42 +51,8 @@ const IGNORED_NAMES = new Set([
   ".nomedia",
 ]);
 
-type SourceName = "phone" | "whatsapp" | "telegram" | "takeout";
-
-const ROOTS: {
-  local: string;
-  prefix: string;
-  source: SourceName;
-  excludeTopLevel?: string[];
-}[] = [
-  { local: "/home/flo/Pictures/Phone", prefix: "phone", source: "phone" },
-  {
-    local: "/home/flo/Pictures/WhatsApp",
-    prefix: "whatsapp/pictures",
-    source: "whatsapp",
-  },
-  {
-    local: "/home/flo/Videos/WhatsApp",
-    prefix: "whatsapp/videos",
-    source: "whatsapp",
-  },
-  {
-    local: "/home/flo/Pictures/Telegram",
-    prefix: "telegram/pictures",
-    source: "telegram",
-  },
-  {
-    local: "/home/flo/Videos/Telegram",
-    prefix: "telegram/videos",
-    source: "telegram",
-  },
-  {
-    local: "/home/flo/Pictures",
-    prefix: "takeout",
-    source: "takeout",
-    excludeTopLevel: ["Phone", "WhatsApp", "Telegram", "Screenshots"],
-  },
-];
+import { ROOTS, SourceName } from "./roots";
+import { updateSyncState } from "./syncstate";
 
 // Optional filters for testing: INDEX_SOURCES=whatsapp,takeout INDEX_TAKEOUT_LIMIT=200
 const sourceFilter = process.env.INDEX_SOURCES
@@ -870,6 +834,8 @@ async function main() {
 
   await dedupe();
   await takeoutAlbums();
+
+  await updateSyncState(log);
 
   // sync thumbs to the box
   log("syncing thumbs to storagebox...");

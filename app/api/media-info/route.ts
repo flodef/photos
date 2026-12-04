@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { db } from "@/db";
 import { media, albumMedia, albums, shares } from "@/db/schema";
-import { eq, and, isNull, desc, asc, ne, sql, or } from "drizzle-orm";
+import { eq, and, isNull, desc, asc, sql, or } from "drizzle-orm";
+import { getSyncRows, isSynced } from "@/lib/syncstatus";
 
 export const runtime = "nodejs";
 
@@ -94,11 +95,13 @@ export async function GET(req: NextRequest) {
         .where(eq(albumMedia.mediaId, id))
     : [];
 
+  const syncRows = await getSyncRows();
   return NextResponse.json({
     media: {
       ...m,
       phash: m.phash === null ? null : String(m.phash),
       size: Number(m.size),
+      synced: isSynced(m.path, m.createdAt, syncRows),
     },
     prevId,
     nextId,

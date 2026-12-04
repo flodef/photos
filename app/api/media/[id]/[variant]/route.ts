@@ -70,11 +70,14 @@ export async function GET(req: NextRequest, { params }: Params) {
   const contentRange = upstream.headers.get("content-range");
   if (contentRange) headers.set("Content-Range", contentRange);
   headers.set("Accept-Ranges", "bytes");
+  // thumbnails: cacheable by the Vercel CDN (s-maxage) — media ids are unguessable
+  // uuids, same model as Google Photos shared urls. originals stay browser-only
+  // (private): they are large, often ranged (video), and more sensitive.
   headers.set(
     "Cache-Control",
     variant === "original"
       ? "private, max-age=86400"
-      : "private, max-age=31536000, immutable",
+      : "public, max-age=31536000, s-maxage=31536000, immutable",
   );
   if (req.nextUrl.searchParams.get("download") === "1") {
     headers.set(
