@@ -1,4 +1,4 @@
-// Creates the admin user flodef@free.fr with the password from `pass photos/admin-password`.
+// Creates the admin user flo@fims.fi with the password from `pass photos/admin-password`.
 // Sign-up endpoint is disabled, so this inserts the credential account directly.
 // Usage: bun scripts/create-admin.ts
 import * as fs from "fs";
@@ -28,7 +28,7 @@ const { db } = await import("../db");
 const { user, account } = await import("../db/schema");
 const { eq } = await import("drizzle-orm");
 
-const email = "flodef@free.fr";
+const email = "flo@fims.fi";
 const existing = await db
   .select()
   .from(user)

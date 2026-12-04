@@ -11,7 +11,7 @@ const SOURCES = [
   { key: "phone", label: "Appareil" },
   { key: "whatsapp", label: "WhatsApp" },
   { key: "telegram", label: "Telegram" },
-  { key: "takeout", label: "Google" },
+  { key: "takeout", label: "Archives" },
 ];
 
 type Item = GridMedia & { takenAt: string };

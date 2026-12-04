@@ -54,6 +54,6 @@ export const SOURCE_LABELS: Record<string, string> = {
   phone: "Appareil",
   whatsapp: "WhatsApp",
   telegram: "Telegram",
-  takeout: "Google",
+  takeout: "Archives",
   import: "Import",
 };

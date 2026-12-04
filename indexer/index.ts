@@ -55,7 +55,12 @@ const IGNORED_NAMES = new Set([
 
 type SourceName = "phone" | "whatsapp" | "telegram" | "takeout";
 
-const ROOTS: { local: string; prefix: string; source: SourceName }[] = [
+const ROOTS: {
+  local: string;
+  prefix: string;
+  source: SourceName;
+  excludeTopLevel?: string[];
+}[] = [
   { local: "/home/flo/Pictures/Phone", prefix: "phone", source: "phone" },
   {
     local: "/home/flo/Pictures/WhatsApp",
@@ -77,7 +82,12 @@ const ROOTS: { local: string; prefix: string; source: SourceName }[] = [
     prefix: "telegram/videos",
     source: "telegram",
   },
-  { local: "/home/flo/Pictures/Google", prefix: "takeout", source: "takeout" },
+  {
+    local: "/home/flo/Pictures",
+    prefix: "takeout",
+    source: "takeout",
+    excludeTopLevel: ["Phone", "WhatsApp", "Telegram", "Screenshots"],
+  },
 ];
 
 // Optional filters for testing: INDEX_SOURCES=whatsapp,takeout INDEX_TAKEOUT_LIMIT=200
@@ -711,7 +721,11 @@ async function main() {
       else if (VIDEO_EXT.has(ext)) kind = "video";
       if (!kind) continue;
       const rel = path.relative(root.local, file);
-      const boxPath = `${root.prefix}/${rel.split(path.sep).join("/")}`;
+      const parts = rel.split(path.sep);
+      if (root.excludeTopLevel && root.excludeTopLevel.includes(parts[0])) {
+        continue;
+      }
+      const boxPath = `${root.prefix}/${parts.join("/")}`;
       if (boxPath.split("/")[1]?.startsWith("deleted")) continue;
       const st = fs.statSync(file);
       if (root.source === "takeout" && takeoutLimit !== null) {
