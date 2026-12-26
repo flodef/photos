@@ -1,0 +1,8 @@
+[Unit]
+Description=Scan photos for documents and move them to ~/Documents/Scans
+
+[Service]
+Type=oneshot
+Nice=15
+IOSchedulingClass=idle
+ExecStart=/usr/bin/flock -n /home/flo/.docscan.lock /home/flo/Github/photos/docscan/.venv/bin/python /home/flo/Github/photos/docscan/docscan.py

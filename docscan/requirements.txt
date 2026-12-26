@@ -1,0 +1,4 @@
+# Scan de documents par OCR local — installer avec :
+#   uv venv .venv && uv pip install -r requirements.txt
+rapidocr_onnxruntime
+pillow

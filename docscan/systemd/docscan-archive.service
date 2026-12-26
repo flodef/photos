@@ -1,0 +1,8 @@
+[Unit]
+Description=Scan Google Photos archive for documents (low priority, time-boxed)
+
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+ExecStart=/usr/bin/flock -n /home/flo/.docscan-archive.lock /home/flo/Github/photos/docscan/.venv/bin/python /home/flo/Github/photos/docscan/docscan.py --archive

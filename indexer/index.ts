@@ -682,7 +682,10 @@ async function takeoutAlbums() {
   for (const m of takeoutRows) {
     const parts = m.path.split("/");
     if (parts.length < 3) continue; // takeout/<folder>/<file> — loose files have no album
-    const folder = parts[1];
+    // albums live under takeout/Albums/<folder>/ since the Dec 2026 reorg;
+    // year folders stay at takeout/Photos from YYYY/
+    const folder = parts[1] === "Albums" ? parts[2] : parts[1];
+    if (!folder) continue;
     if (/^Photos from \d{4}$/i.test(folder)) continue;
     if (!byFolder.has(folder)) byFolder.set(folder, []);
     byFolder.get(folder)!.push(m);
@@ -691,7 +694,7 @@ async function takeoutAlbums() {
   for (const [folder, rows] of byFolder) {
     let title = folder;
     const metaPath = path.join(
-      "/home/flo/Pictures/Google",
+      "/home/flo/Pictures/Albums",
       folder,
       "metadata.json",
     );
@@ -752,9 +755,60 @@ function syncThumbs(log: (msg: string) => void): void {
   }
 }
 
+
+// --- one-time migration (Dec 2026): album folders moved from ~/Pictures/<album>
+// to ~/Pictures/Albums/<album>. Rewrite DB paths and state keys so rows keep
+// their ids (and thumbs) instead of being soft-deleted + reindexed from scratch.
+// Guarded by a marker: the rewrite is NOT safe as a permanent rule, because a
+// folder the user later drops at ~/Pictures root would get its rows rewritten
+// to a location where no file exists.
+const REORG_MARKER = "/home/flo/.cache/photos/albums-reorg-v1.done";
+
+function reorgPath(p: string): string | null {
+  const parts = p.split("/");
+  if (parts[0] !== "takeout" || parts.length < 3) return null;
+  const folder = parts[1];
+  if (folder === "Albums") return null;
+  if (/^Photos from \d{4}$/i.test(folder)) return null;
+  return ["takeout", "Albums", ...parts.slice(1)].join("/");
+}
+
+async function migrateAlbumsReorg(log: (msg: string) => void): Promise<void> {
+  if (fs.existsSync(REORG_MARKER)) return;
+  log("running albums-reorg path migration...");
+  const res: unknown = await db.execute(sql`
+    UPDATE media SET path = 'takeout/Albums/' || substring(path from 9)
+    WHERE path LIKE 'takeout/%'
+      AND split_part(path, '/', 2) <> 'Albums'
+      AND split_part(path, '/', 2) !~ '^Photos from [0-9]{4}$'
+      AND split_part(path, '/', 3) <> ''
+  `);
+  log(`migration: media rows updated (${JSON.stringify(res ?? "ok")})`);
+  // state file keys: same rewrite so the change detector stays accurate
+  const st = loadState();
+  if (st) {
+    const files: Record<string, StateEntry> = {};
+    let moved = 0;
+    for (const [k, v] of Object.entries(st.files)) {
+      const np = reorgPath(k);
+      if (np) {
+        files[np] = v;
+        moved++;
+      } else files[k] = v;
+    }
+    st.files = files;
+    saveState(st);
+    log(`migration: ${moved} state keys rewritten`);
+  }
+  fs.writeFileSync(REORG_MARKER, new Date().toISOString());
+  log("albums-reorg migration done");
+}
+
 async function main() {
   const start = Date.now();
   log("indexer starting");
+
+  await migrateAlbumsReorg(log);
 
   // process pending deletion requests first — they delete local files,
   // so the walk below simply won't see them anymore

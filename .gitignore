@@ -4,3 +4,5 @@ node_modules
 .next
 .vercel
 *.tsbuildinfo
+docscan/.venv
+docscan/__pycache__
