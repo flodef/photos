@@ -13,7 +13,9 @@ function log(msg: string) {
   console.log(`[${new Date().toISOString()}] ${msg}`);
 }
 
-async function main() {
+export async function processDeletions(
+  log: (msg: string) => void,
+): Promise<number> {
   const rows = await db
     .select({
       id: deletionRequests.id,
@@ -25,9 +27,9 @@ async function main() {
     .where(isNull(deletionRequests.processedAt))
     .limit(200);
 
-  if (rows.length === 0) return;
+  if (rows.length === 0) return 0;
   log(`${rows.length} deletion request(s)`);
-
+  let processed = 0;
   for (const r of rows) {
     try {
       const local = boxPathToLocal(r.path);
@@ -48,6 +50,7 @@ async function main() {
         .update(deletionRequests)
         .set({ processedAt: new Date(), error: null })
         .where(eq(deletionRequests.id, r.id));
+      processed++;
     } catch (e) {
       const msg = (e as Error).message;
       log(`ERROR for ${r.path}: ${msg}`);
@@ -57,12 +60,16 @@ async function main() {
         .where(eq(deletionRequests.id, r.id));
     }
   }
+  return processed;
 }
 
-main().then(
-  () => process.exit(0),
-  (e) => {
-    console.error(e);
-    process.exit(1);
-  },
-);
+// standalone CLI entry (manual runs); the hourly indexer calls processDeletions itself
+if (import.meta.main) {
+  processDeletions(log).then(
+    () => process.exit(0),
+    (e) => {
+      console.error(e);
+      process.exit(1);
+    },
+  );
+}

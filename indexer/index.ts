@@ -53,6 +53,7 @@ const IGNORED_NAMES = new Set([
 
 import { ROOTS, SourceName } from "./roots";
 import { updateSyncState } from "./syncstate";
+import { processDeletions } from "./process-deletions";
 
 // Optional filters for testing: INDEX_SOURCES=whatsapp,takeout INDEX_TAKEOUT_LIMIT=200
 const sourceFilter = process.env.INDEX_SOURCES
@@ -280,34 +281,61 @@ const MIME_MAP: Record<string, string> = {
   ".mpeg": "video/mpeg",
 };
 
+// --- local index state: change detection without touching the DB ---
+// Neon free tier = 100 CU-hours + 5 GB transfer per month. Querying per-file
+// (31k rows) every hour blows both, so unchanged files are never re-queried:
+// the state file is the change detector, the DB is only written on real changes.
+const STATE_FILE = "/home/flo/.cache/photos/index-state.json";
+// [mtimeMs, size, mediaId]
+type StateEntry = [number, number, string];
+type IndexState = {
+  files: Record<string, StateEntry>;
+  overridesFp: string | null;
+};
+
+function loadState(): IndexState | null {
+  try {
+    const raw = JSON.parse(fs.readFileSync(STATE_FILE, "utf8"));
+    if (raw && typeof raw.files === "object") return raw as IndexState;
+  } catch {
+    // missing or corrupt — treated as first run
+  }
+  return null;
+}
+
+function saveState(state: IndexState): void {
+  fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
+  const tmp = STATE_FILE + ".tmp";
+  fs.writeFileSync(tmp, JSON.stringify(state));
+  fs.renameSync(tmp, STATE_FILE);
+}
+
+type ExistingRow = {
+  id: string;
+  size: number;
+  mtime: Date;
+  deletedAt: Date | null;
+};
+
 async function processFile(
   f: FoundFile,
+  existingByPath: Map<string, ExistingRow>,
   sidecarByDir: Map<string, Set<string>>,
   lane: import("./pool").WorkerPool["lanes"][number],
 ): Promise<{ status: "inserted" | "skipped" | "error"; id?: string }> {
   try {
-    const existing = await withRetry(() =>
-      db
-        .select({
-          id: media.id,
-          size: media.size,
-          mtime: media.mtime,
-          deletedAt: media.deletedAt,
-        })
-        .from(media)
-        .where(eq(media.path, f.boxPath))
-        .limit(1),
-    );
+    const row = existingByPath.get(f.boxPath);
+    const existing = row ? [row] : [];
     if (
-      existing.length > 0 &&
-      existing[0].size === f.size &&
-      existing[0].mtime.getTime() === f.mtime.getTime() &&
-      existing[0].deletedAt === null
+      row &&
+      row.size === f.size &&
+      row.mtime.getTime() === f.mtime.getTime() &&
+      row.deletedAt === null
     ) {
       // unchanged and not soft-deleted — nothing to do.
       // (a soft-deleted row always falls through to full reprocessing,
       // which clears deletedAt and regenerates thumbs)
-      return { status: "skipped", id: existing[0].id };
+      return { status: "skipped", id: row.id };
     }
 
     const ext = path.extname(f.absPath).toLowerCase();
@@ -712,9 +740,30 @@ async function takeoutAlbums() {
   log(`takeout albums done: ${byFolder.size}`);
 }
 
+function syncThumbs(log: (msg: string) => void): void {
+  log("syncing thumbs to storagebox...");
+  try {
+    execSync(`rsync -a --delete ${THUMB_BASE}/ storagebox:photos/.thumbs/`, {
+      stdio: "pipe",
+    });
+    log("thumbs synced");
+  } catch (e) {
+    console.error("thumbs rsync failed:", (e as Error).message);
+  }
+}
+
 async function main() {
   const start = Date.now();
   log("indexer starting");
+
+  // process pending deletion requests first — they delete local files,
+  // so the walk below simply won't see them anymore
+  let delCount = 0;
+  try {
+    delCount = await processDeletions(log);
+  } catch (e) {
+    log(`deletion processing failed (continuing): ${(e as Error).message}`);
+  }
 
   const found: FoundFile[] = [];
   const walkedRoots: WalkedRoot[] = [];
@@ -771,6 +820,83 @@ async function main() {
     `found ${found.length} media files (${skippedByList} excluded via skip list)`,
   );
 
+  // --- change detection against local state: unchanged files never hit the DB ---
+  const prevState = loadState();
+  const firstRun = prevState === null;
+  const prevFiles = prevState?.files ?? {};
+  const changed: FoundFile[] = [];
+  for (const f of found) {
+    const e = prevFiles[f.boxPath];
+    if (!e || e[0] !== f.mtime.getTime() || e[1] !== f.size) changed.push(f);
+  }
+  const foundPaths = new Set(found.map((f) => f.boxPath));
+
+  // dup decisions made in the app must trigger a dedupe recompute even when
+  // no file changed — fingerprint is one tiny query (count + max date)
+  let overridesFp: string | null = null;
+  try {
+    const fpRows = await db
+      .select({
+        n: sql<number>`count(*)`,
+        mx: sql<string | null>`max(${dupOverrides.createdAt})`,
+      })
+      .from(dupOverrides);
+    overridesFp = `${fpRows[0]?.n ?? 0}|${fpRows[0]?.mx ?? ""}`;
+  } catch (e) {
+    log(`overrides fingerprint failed (continuing): ${(e as Error).message}`);
+  }
+  const fpChanged = overridesFp !== (prevState?.overridesFp ?? null);
+
+  // state rows double as soft-delete candidates: path -> id is already known locally
+  const stateRows = Object.entries(prevFiles).map(([p, e]) => ({
+    id: e[2],
+    path: p,
+  }));
+  const plan = computeDeletions(stateRows, walkedRoots, foundPaths);
+  const missingCount = plan.toDelete.length;
+
+  const mediaSetChanged =
+    changed.length > 0 || missingCount > 0 || delCount > 0 || firstRun;
+
+  if (!mediaSetChanged && !fpChanged) {
+    // fast path: nothing to index, nothing to delete, no new dup decisions.
+    // cost = the handful of tiny queries above; thumbs rsync still runs because
+    // it does not touch Neon at all and self-heals missing thumbs on the box.
+    log("no changes detected — fast path");
+    saveState({ files: prevFiles, overridesFp });
+    await updateSyncState(log);
+    syncThumbs(log);
+    log(
+      `indexer done in ${Math.round((Date.now() - start) / 1000)}s (fast path)`,
+    );
+    return;
+  }
+
+  for (const w of plan.warnings) log(w);
+  log(
+    `changes: ${changed.length} new/updated, ${missingCount} missing, ${delCount} deletion request(s)${firstRun ? ", first run" : ""}`,
+  );
+
+  // preload existing DB rows for changed files in batched IN queries
+  // (instead of one SELECT per file)
+  const existingByPath = new Map<string, ExistingRow>();
+  for (let i = 0; i < changed.length; i += 500) {
+    const batch = changed.slice(i, i + 500).map((f) => f.boxPath);
+    const rows = await withRetry(() =>
+      db
+        .select({
+          id: media.id,
+          size: media.size,
+          mtime: media.mtime,
+          deletedAt: media.deletedAt,
+          path: media.path,
+        })
+        .from(media)
+        .where(inArray(media.path, batch)),
+    );
+    for (const r of rows) existingByPath.set(r.path, r);
+  }
+
   const sidecarByDir = new Map<string, Set<string>>();
   let inserted = 0,
     skipped = 0,
@@ -782,18 +908,28 @@ async function main() {
     if (rel) addToSkipList(rel);
     else addToSkipList(file);
   });
+  // unchanged files carry their previous entry over; processed ones are added by the workers
+  const nextFiles: Record<string, StateEntry> = {};
+  for (const f of found) {
+    const e = prevFiles[f.boxPath];
+    if (e) nextFiles[f.boxPath] = e;
+  }
   let idx = 0;
   async function worker(workerIndex: number) {
     const lane = pool.lanes[workerIndex];
-    while (idx < found.length) {
-      const f = found[idx++];
-      const r = await processFile(f, sidecarByDir, lane);
+    while (idx < changed.length) {
+      const f = changed[idx++];
+      const r = await processFile(f, existingByPath, sidecarByDir, lane);
       if (r.status === "inserted") inserted++;
       else if (r.status === "skipped") skipped++;
       else errors++;
+      // record successful processing into state (errors stay absent/stale -> retried next run)
+      if (r.id) {
+        nextFiles[f.boxPath] = [f.mtime.getTime(), f.size, r.id];
+      }
       if ((inserted + skipped + errors) % 200 === 0) {
         log(
-          `progress: ${inserted + skipped + errors}/${found.length} (inserted ${inserted}, skipped ${skipped}, errors ${errors})`,
+          `progress: ${inserted + skipped + errors}/${changed.length} (inserted ${inserted}, skipped ${skipped}, errors ${errors})`,
         );
       }
     }
@@ -804,16 +940,20 @@ async function main() {
   pool.destroy();
   log(`scan done: inserted ${inserted}, skipped ${skipped}, errors ${errors}`);
 
-  // soft-delete files gone locally — only under roots that were fully walked
-  const foundPaths = new Set(found.map((f) => f.boxPath));
-  const dbRows = await db
-    .select({ id: media.id, path: media.path, source: media.source })
-    .from(media)
-    .where(isNull(media.deletedAt));
-  const plan = computeDeletions(dbRows, walkedRoots, foundPaths);
-  for (const w of plan.warnings) log(w);
+  // soft-delete files gone locally — only under roots that were fully walked.
+  // on the very first run the state file is empty, so fall back to reading the
+  // DB rows to detect files that disappeared while the indexer couldn't run.
+  let missingIds = plan.toDelete;
+  if (firstRun) {
+    const dbRows = await db
+      .select({ id: media.id, path: media.path, source: media.source })
+      .from(media)
+      .where(isNull(media.deletedAt));
+    const dbPlan = computeDeletions(dbRows, walkedRoots, foundPaths);
+    for (const w of dbPlan.warnings) log(w);
+    missingIds = dbPlan.toDelete;
+  }
   let deleted = 0;
-  const missingIds = plan.toDelete;
   if (missingIds.length > 0) {
     for (let i = 0; i < missingIds.length; i += 100) {
       await db
@@ -834,19 +974,10 @@ async function main() {
 
   await dedupe();
   await takeoutAlbums();
+  saveState({ files: nextFiles, overridesFp });
 
   await updateSyncState(log);
-
-  // sync thumbs to the box
-  log("syncing thumbs to storagebox...");
-  try {
-    execSync(`rsync -a --delete ${THUMB_BASE}/ storagebox:photos/.thumbs/`, {
-      stdio: "pipe",
-    });
-    log("thumbs synced");
-  } catch (e) {
-    console.error("thumbs rsync failed:", (e as Error).message);
-  }
+  syncThumbs(log);
 
   log(`indexer done in ${Math.round((Date.now() - start) / 1000)}s`);
 }
