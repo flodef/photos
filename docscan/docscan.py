@@ -23,7 +23,8 @@ import time
 from pathlib import Path
 
 from rapidocr_onnxruntime import RapidOCR
-from PIL import Image
+from PIL import Image, ImageDraw
+import numpy as np
 
 SOURCES = [
     Path("/home/flo/Pictures/Phone"),
@@ -32,10 +33,11 @@ SOURCES = [
 ]
 DEST = Path("/home/flo/Documents/Scans")
 STATE_FILE = Path("/home/flo/.cache/photos/docscan-state.json")
+MOVES_LOG = Path("/home/flo/.cache/photos/docscan-moves.jsonl")
 # scan de l'archive Google Photos (~29k images) : en plus des dossiers du téléphone.
 # Time-boxé par passage car c'est long — la progression est reprise au passage suivant.
 ARCHIVE_ROOT = Path("/home/flo/Pictures")
-ARCHIVE_EXCLUDE_TOP = {"Phone", "WhatsApp", "Telegram", "Screenshots"}
+ARCHIVE_EXCLUDE_TOP = {"Phone", "WhatsApp", "Telegram", "Screenshots", "Albums"}
 ARCHIVE_STATE_FILE = Path("/home/flo/.cache/photos/docscan-archive-state.json")
 ARCHIVE_TIME_BUDGET = 12 * 60  # secondes de OCR max par passage horaire
 IMG_EXT = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".tif", ".tiff", ".bmp"}
@@ -50,6 +52,13 @@ PAPER_WHITENESS = 35.0  # % de pixels quasi-blancs pour la voie "papier"
 PAPER_MIN_WORDS = 6
 PAPER_MIN_COVERAGE = 3.0
 CONF_THRESHOLD = 0.6
+# Un document a son texte sur une surface neutre (papier, écran) ; dans une
+# scène (enseignes, tableau de score, panneaux) le texte est posé sur du coloré.
+# Mesuré sur les cas réels : documents 0-18%, scènes avec panneaux 37-94%.
+# Limite connue : un document tenu en main sur fond coloré sous éclairage chaud
+# (ex. ticket au-dessus d'une table en bois) dépasse le seuil — préférer rater
+# ces rares cas plutôt qu'aspirer les photos de scènes, très communes.
+MAX_TEXTZONE_COLORFUL = 30.0
 
 def log(msg: str) -> None:
     print(f"[{time.strftime('%Y-%m-%dT%H:%M:%S')}] {msg}", flush=True)
@@ -91,6 +100,40 @@ def extract_text(result) -> str:
     lines = [r[1].strip() for r in sorted(good, key=key)]
     return "\n".join(l for l in lines if l)
 
+
+def textzone_colorfulness(path: Path, good, w: int, h: int) -> float:
+    """% de pixels colorés dans les zones de texte (polygones OCR dilatés),
+    après balance des blancs gray-world — le papier éclairé chaud redevient
+    neutre, les enseignes et panneaux restent colorés."""
+    try:
+        with Image.open(path) as im:
+            im = im.convert("RGB")
+            arr = np.asarray(im)
+    except Exception:
+        return 0.0
+    a = arr.astype(np.float32) / 255.0
+    means = a.reshape(-1, 3).mean(axis=0)
+    scale = means.mean() / np.maximum(means, 1e-4)
+    aw = np.clip(a * scale, 0, 1)
+    mx = aw.max(axis=2)
+    mn = aw.min(axis=2)
+    sat = np.where(mx > 0.05, (mx - mn) / np.maximum(mx, 1e-6), 0)
+    colmap = (sat > 0.25) & (mx > 0.2)
+    maskim = Image.new("L", (w, h), 0)
+    draw = ImageDraw.Draw(maskim)
+    for r in good:
+        pts = [(float(p[0]), float(p[1])) for p in r[0]]
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        cx, cy = sum(xs) / len(xs), sum(ys) / len(ys)
+        dil = 0.35  # contexte immédiat du texte = la surface sous-jacente
+        pts = [(cx + (x - cx) * (1 + dil), cy + (y - cy) * (1 + dil)) for x, y in pts]
+        draw.polygon(pts, fill=255)
+    mask = np.asarray(maskim) > 0
+    if mask.sum() < 50:
+        return 0.0
+    return 100.0 * colmap[mask].mean()
+
 def is_document(engine, path: Path) -> tuple[bool, int, float, str]:
     """Retourne (est_document, nb_mots, couverture%, texte_extrait)."""
     try:
@@ -115,6 +158,15 @@ def is_document(engine, path: Path) -> tuple[bool, int, float, str]:
     cov = 100.0 * area / (w * h)
     words = len(good)
     text = extract_text(result)
+    # le filtre couleur vaut pour les deux voies — sinon un ciel blanc ou une
+    # façade claire ferait passer une scène par la voie papier (mesuré : 45% de
+    # blanc sur une façade de restaurant avec enseignes)
+    tz = -1.0
+    if words >= PAPER_MIN_WORDS and cov >= PAPER_MIN_COVERAGE:
+        tz = textzone_colorfulness(path, good, w, h)
+    if tz >= MAX_TEXTZONE_COLORFUL:
+        log(f"  texte sur fond coloré ({tz:.0f}%), pas un document : {path.name}")
+        return False, words, cov, ""
     if words >= MIN_WORDS and cov >= MIN_COVERAGE:
         return True, words, cov, text
     # voie papier manuscrit : OCR partiel mais page clairement dominée par le papier
@@ -125,6 +177,21 @@ def is_document(engine, path: Path) -> tuple[bool, int, float, str]:
         except Exception:
             pass
     return False, words, cov, ""
+
+
+def record_move(origin: Path, dest: Path) -> None:
+    """Journalise le déplacement pour que l'indexeur connaisse l'origine
+    (bouton « remettre dans Photos » de l'appli)."""
+    try:
+        MOVES_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with MOVES_LOG.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({
+                "time": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "origin": str(origin),
+                "dest": str(dest),
+            }) + "\n")
+    except Exception as e:
+        log(f"  moves-log erreur: {e}")
 
 def unique_dest(name: str) -> Path:
     dest = DEST / name
@@ -149,6 +216,15 @@ def scan_candidates(engine, candidates, scanned: dict, deadline: float | None = 
         if doc:
             dest = unique_dest(f.name)
             shutil.move(str(f), str(dest))
+            # la métadonnée takeout (vraie date, GPS) accompagne le fichier —
+            # l'indexeur la lit pour dater correctement le document
+            sidecar = f.parent / (f.name + ".supplemental-metadata.json")
+            if sidecar.exists():
+                try:
+                    shutil.move(str(sidecar), str(dest.parent / (dest.name + ".supplemental-metadata.json")))
+                except Exception as e:
+                    log(f"  sidecar non déplacé: {e}")
+            record_move(f, dest)
             moved += 1
             log(f"  DOCUMENT ({words} mots, {cov:.0f}%) : {f.parent.name}/{f.name} -> {dest}")
         else:
@@ -174,11 +250,30 @@ def yield_progress_save(scanned: dict) -> None:
     except Exception as e:
         log(f"  état intermédiaire non sauvegardé: {e}")
 
+
+def album_index() -> dict:
+    """nom -> tailles des fichiers présents dans les albums de l'utilisateur.
+    Une photo rangée dans un album est de la organisation manuelle : docscan
+    n'y touche pas — ni dans l'album lui-même, ni sa copie du dossier annuel."""
+    root = ARCHIVE_ROOT / "Albums"
+    idx: dict[str, set] = {}
+    if not root.is_dir():
+        return idx
+    for f in root.rglob("*"):
+        if f.is_file() and f.suffix.lower() in IMG_EXT:
+            try:
+                idx.setdefault(f.name, set()).add(f.stat().st_size)
+            except OSError:
+                pass
+    return idx
+
 def archive_candidates(scanned: dict) -> list:
     """Toutes les images de l'archive takeout (hors dossiers synchronisés téléphone)."""
     out = []
     if not ARCHIVE_ROOT.is_dir():
         return out
+    albums = album_index()
+    twins = 0
     for top in sorted(ARCHIVE_ROOT.iterdir()):
         if not top.is_dir() or top.name in ARCHIVE_EXCLUDE_TOP:
             continue
@@ -194,7 +289,18 @@ def archive_candidates(scanned: dict) -> list:
                 continue
             if scanned.get(key) == mtime:
                 continue
+            # jumeau d'une photo rangée dans un album par l'utilisateur ->
+            # organisation manuelle, on n'y touche pas (règle "album = intouchable")
+            try:
+                if f.stat().st_size in albums.get(f.name, ()):
+                    twins += 1
+                    scanned[key] = mtime
+                    continue
+            except OSError:
+                continue
             out.append((f, key, mtime))
+    if twins:
+        log(f"archive : {twins} photo(s) ignorée(s) car rangée(s) dans un album")
     return out
 
 def main_archive() -> None:

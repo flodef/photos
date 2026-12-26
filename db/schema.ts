@@ -61,6 +61,9 @@ export const media = pgTable(
     dupGroup: uuid("dup_group"),
     isPrimary: boolean("is_primary").notNull().default(true),
     ocrText: text("ocr_text"),
+    // local absolute path this file was moved FROM when sent to documents —
+    // enables the "move back to photos" button. Null for never-moved media.
+    movedFrom: text("moved_from"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
@@ -213,6 +216,19 @@ export const syncState = pgTable("sync_state", {
   updatedAt: timestamp("updated_at", { withTimezone: true })
     .notNull()
     .defaultNow(),
+});
+
+export const moveRequests = pgTable("move_requests", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  mediaId: uuid("media_id")
+    .notNull()
+    .references(() => media.id, { onDelete: "cascade" }),
+  direction: text("direction").notNull(), // 'to_documents' | 'to_photos'
+  requestedAt: timestamp("requested_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+  processedAt: timestamp("processed_at", { withTimezone: true }),
+  error: text("error"),
 });
 
 export const deletionRequests = pgTable("deletion_requests", {

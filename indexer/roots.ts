@@ -62,3 +62,19 @@ export function boxPathToLocal(boxPath: string): string | null {
   const rel = boxPath.slice(best.prefix.length).replace(/^\//, "");
   return rel ? `${best.local}/${rel}` : null;
 }
+
+// Inverse of boxPathToLocal: map a local absolute path to its box path + source.
+// Returns null if the path is outside every root.
+export function localToBoxPath(
+  local: string,
+): { boxPath: string; source: SourceName } | null {
+  let best: Root | null = null;
+  for (const root of ROOTS) {
+    if (local.startsWith(root.local + "/")) {
+      if (!best || root.local.length > best.local.length) best = root;
+    }
+  }
+  if (!best) return null;
+  const rel = local.slice(best.local.length).replace(/^\//, "");
+  return { boxPath: `${best.prefix}/${rel}`, source: best.source };
+}

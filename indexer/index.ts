@@ -60,6 +60,7 @@ const IGNORED_NAMES = new Set([
 import { ROOTS, SourceName } from "./roots";
 import { updateSyncState } from "./syncstate";
 import { processDeletions } from "./process-deletions";
+import { processMoves, loadMovesLog } from "./process-moves";
 
 // Optional filters for testing: INDEX_SOURCES=whatsapp,takeout INDEX_TAKEOUT_LIMIT=200
 const sourceFilter = process.env.INDEX_SOURCES
@@ -789,6 +790,19 @@ async function ensureSchema(log: (msg: string) => void): Promise<void> {
   await db.execute(
     sql`ALTER TABLE media ADD COLUMN IF NOT EXISTS ocr_text text`,
   );
+  await db.execute(
+    sql`ALTER TABLE media ADD COLUMN IF NOT EXISTS moved_from text`,
+  );
+  await db.execute(
+    sql`CREATE TABLE IF NOT EXISTS move_requests (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      media_id uuid NOT NULL REFERENCES media(id) ON DELETE cascade,
+      direction text NOT NULL,
+      requested_at timestamp with time zone DEFAULT now() NOT NULL,
+      processed_at timestamp with time zone,
+      error text
+    )`,
+  );
   log("schema ok");
 }
 
@@ -845,6 +859,16 @@ async function main() {
     delCount = await processDeletions(log);
   } catch (e) {
     log(`deletion processing failed (continuing): ${(e as Error).message}`);
+  }
+
+  // move requests (app buttons) before the walk for the same reason: files
+  // are already at their new location when scanned. Renames are applied to
+  // the state map below so moved media keep their id and thumbs.
+  let moveRenames: { oldBox: string; newBox: string }[] = [];
+  try {
+    moveRenames = await processMoves(log);
+  } catch (e) {
+    log(`move processing failed (continuing): ${(e as Error).message}`);
   }
 
   const found: FoundFile[] = [];
@@ -906,6 +930,12 @@ async function main() {
   const prevState = loadState();
   const firstRun = prevState === null;
   const prevFiles = prevState?.files ?? {};
+  for (const r of moveRenames) {
+    if (prevFiles[r.oldBox]) {
+      prevFiles[r.newBox] = prevFiles[r.oldBox];
+      delete prevFiles[r.oldBox];
+    }
+  }
   const changed: FoundFile[] = [];
   for (const f of found) {
     const e = prevFiles[f.boxPath];
@@ -1021,6 +1051,40 @@ async function main() {
   );
   pool.destroy();
   log(`scan done: inserted ${inserted}, skipped ${skipped}, errors ${errors}`);
+
+  // backfill movedFrom for documents moved by docscan (the moves jsonl is the
+  // only place that knows the origin — the app's move-back button needs it).
+  // never overwrites: a non-null movedFrom is either already correct or set by
+  // a fresher move. Cost when everything is filled: one small query.
+  try {
+    const docs = await db
+      .select({ id: media.id, path: media.path })
+      .from(media)
+      .where(
+        sql`${media.source} = 'documents' AND ${media.movedFrom} IS NULL AND ${media.deletedAt} IS NULL`,
+      );
+    if (docs.length > 0) {
+      const moves = loadMovesLog();
+      // index by basename: db paths are box-style, log entries absolute local
+      const byName = new Map<string, string>();
+      for (const [dest, origin] of moves) {
+        byName.set(dest.split("/").pop()!, origin);
+      }
+      let filled = 0;
+      for (const d of docs) {
+        const origin = byName.get(d.path.split("/").pop()!);
+        if (!origin) continue;
+        await db
+          .update(media)
+          .set({ movedFrom: origin })
+          .where(eq(media.id, d.id));
+        filled++;
+      }
+      if (filled > 0) log(`movedFrom backfilled for ${filled} document(s)`);
+    }
+  } catch (e) {
+    log(`movedFrom backfill failed (continuing): ${(e as Error).message}`);
+  }
 
   // soft-delete files gone locally — only under roots that were fully walked.
   // on the very first run the state file is empty, so fall back to reading the

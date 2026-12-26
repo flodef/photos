@@ -16,6 +16,8 @@ import {
   IconScan,
   IconCopy,
   IconCheck,
+  IconArchive,
+  IconArchiveRestore,
 } from "@tabler/icons-react";
 import {
   dayLabel,
@@ -141,6 +143,27 @@ export function Viewer({
     }
   }
 
+  async function moveMedia(direction: "to_documents" | "to_photos") {
+    const msg =
+      direction === "to_documents"
+        ? "Déplacer vers Documents ? Elle quittera la galerie (déplacement effectif dans l'heure)."
+        : "Remettre dans la galerie photos ? (déplacement effectif dans l'heure)";
+    if (!confirm(msg)) return;
+    const res = await fetch(`/api/media/${id}/move`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ direction }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      alert(data?.error ?? `erreur ${res.status}`);
+      return;
+    }
+    invalidateDataCache();
+    router.push(backHref);
+    router.refresh();
+  }
+
   async function copyOcr(text: string) {
     try {
       await navigator.clipboard.writeText(text);
@@ -197,6 +220,25 @@ export function Viewer({
                   }`}
                 >
                   <IconScan size={22} />
+                </button>
+              )}
+              {m?.source === "documents" ? (
+                <button
+                  aria-label="Remettre dans Photos"
+                  title="Remettre dans Photos"
+                  onClick={() => moveMedia("to_photos")}
+                  className="rounded-lg p-2 hover:bg-white/10"
+                >
+                  <IconArchiveRestore size={22} />
+                </button>
+              ) : (
+                <button
+                  aria-label="Déplacer vers Documents"
+                  title="Déplacer vers Documents"
+                  onClick={() => moveMedia("to_documents")}
+                  className="rounded-lg p-2 hover:bg-white/10"
+                >
+                  <IconArchive size={22} />
                 </button>
               )}
               <button

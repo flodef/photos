@@ -2,3 +2,4 @@
 #   uv venv .venv && uv pip install -r requirements.txt
 rapidocr_onnxruntime
 pillow
+numpy
