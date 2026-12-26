@@ -5,7 +5,13 @@ export type DupMember = {
   width: number | null;
   height: number | null;
   mtime: Date | string;
-  source: "phone" | "whatsapp" | "telegram" | "takeout" | "import";
+  source:
+    | "phone"
+    | "whatsapp"
+    | "telegram"
+    | "takeout"
+    | "import"
+    | "documents";
 };
 
 const SOURCE_PRIORITY: Record<string, number> = {
@@ -14,6 +20,7 @@ const SOURCE_PRIORITY: Record<string, number> = {
   import: 2,
   whatsapp: 3,
   telegram: 4,
+  documents: 5,
 };
 
 export function choosePrimary<T extends DupMember>(members: T[]): T | null {

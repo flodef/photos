@@ -56,4 +56,5 @@ export const SOURCE_LABELS: Record<string, string> = {
   telegram: "Telegram",
   takeout: "Archives",
   import: "Import",
+  documents: "Documents",
 };

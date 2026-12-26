@@ -8,6 +8,7 @@ import {
   IconCopy,
   IconLogout,
   IconDeviceMobile,
+  IconFileText,
 } from "@tabler/icons-react";
 import { authClient } from "@/lib/auth-client";
 
@@ -25,6 +26,7 @@ export function AppHeader() {
     { href: "/", label: "Photos", icon: IconPhoto },
     { href: "/albums", label: "Albums", icon: IconAlbum },
     { href: "/doublons", label: "Doublons", icon: IconCopy },
+    { href: "/documents", label: "Documents", icon: IconFileText },
   ];
   return (
     <header className="sticky top-0 z-20 flex items-center gap-1 border-b border-white/10 bg-surface/95 px-3 py-2 backdrop-blur">

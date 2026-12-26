@@ -20,6 +20,7 @@ export const mediaSourceEnum = pgEnum("media_source", [
   "telegram",
   "takeout",
   "import",
+  "documents",
 ]);
 export const mediaKindEnum = pgEnum("media_kind", ["photo", "video"]);
 export const takenAtSourceEnum = pgEnum("taken_at_source", [
@@ -59,6 +60,7 @@ export const media = pgTable(
     hasThumbs: boolean("has_thumbs").notNull().default(false),
     dupGroup: uuid("dup_group"),
     isPrimary: boolean("is_primary").notNull().default(true),
+    ocrText: text("ocr_text"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()

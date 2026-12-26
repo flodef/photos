@@ -126,42 +126,6 @@ def is_document(engine, path: Path) -> tuple[bool, int, float, str]:
             pass
     return False, words, cov, ""
 
-def write_text_sidecar(dest: Path, text: str) -> None:
-    if not text.strip():
-        return
-    txt = dest.with_name(dest.name + ".txt")
-    try:
-        txt.write_text(text + "\n", encoding="utf-8")
-    except Exception as e:
-        log(f"  sidecar erreur: {txt.name}: {e}")
-
-def retrofit_text(engine=None) -> int:
-    """Génère les .txt manquants pour les documents déjà dans Scans.
-    Ne charge le modèle OCR que s'il y a réellement des fichiers à traiter."""
-    if not DEST.is_dir():
-        return 0
-    todo = [
-        f for f in sorted(DEST.iterdir())
-        if f.is_file() and f.suffix.lower() in IMG_EXT
-        and not (f.parent / (f.name + ".txt")).exists()
-    ]
-    if not todo:
-        return 0
-    if engine is None:
-        engine = RapidOCR()
-    log(f"extraction de texte pour {len(todo)} scan(s) existant(s)")
-    done = 0
-    for f in todo:
-        try:
-            result, _ = engine(str(f))
-        except Exception as e:
-            log(f"  OCR erreur: {f.name}: {e}")
-            continue
-        if result:
-            write_text_sidecar(f, extract_text(result))
-            done += 1
-    return done
-
 def unique_dest(name: str) -> Path:
     dest = DEST / name
     if not dest.exists():
@@ -185,7 +149,6 @@ def scan_candidates(engine, candidates, scanned: dict, deadline: float | None = 
         if doc:
             dest = unique_dest(f.name)
             shutil.move(str(f), str(dest))
-            write_text_sidecar(dest, text)
             moved += 1
             log(f"  DOCUMENT ({words} mots, {cov:.0f}%) : {f.parent.name}/{f.name} -> {dest}")
         else:
@@ -271,11 +234,7 @@ def main() -> None:
             candidates.append((f, key, mtime))
 
     if not candidates:
-        retro = retrofit_text()
-        if retro:
-            log(f"texte extrait pour {retro} scan(s) existant(s)")
-        else:
-            log("rien de nouveau à scanner")
+        log("rien de nouveau à scanner")
         return
     log(f"{len(candidates)} photo(s) à analyser")
 
@@ -283,12 +242,36 @@ def main() -> None:
     moved = scan_candidates(engine, candidates, scanned)
     save_state({"scanned": scanned})
     log(f"terminé : {moved} document(s) déplacé(s) sur {len(candidates)} analysée(s)")
-    retro = retrofit_text(engine)
-    if retro:
-        log(f"texte extrait pour {retro} scan(s) existant(s)")
+
+def ocr_on_demand(paths: list[str], save: bool) -> None:
+    """OCR à la demande : imprime le texte extrait (et l'écrit en .txt si save)."""
+    engine = RapidOCR()
+    for raw in paths:
+        f = Path(raw)
+        if not f.is_file():
+            print(f"introuvable: {raw}", file=sys.stderr)
+            continue
+        try:
+            result, _ = engine(str(f))
+        except Exception as e:
+            print(f"OCR erreur: {f.name}: {e}", file=sys.stderr)
+            continue
+        text = extract_text(result) if result else ""
+        print(text)
+        if save and text.strip():
+            txt = f.with_name(f.name + ".txt")
+            txt.write_text(text + "\n", encoding="utf-8")
+            print(f"(écrit: {txt})", file=sys.stderr)
 
 if __name__ == "__main__":
     if "--archive" in sys.argv:
         main_archive()
+    elif "--ocr" in sys.argv or "--ocr-save" in sys.argv:
+        flag = "--ocr-save" if "--ocr-save" in sys.argv else "--ocr"
+        paths = [a for a in sys.argv[1:] if not a.startswith("--")]
+        if not paths:
+            print("usage: docscan.py --ocr[-save] FICHIER...", file=sys.stderr)
+            sys.exit(2)
+        ocr_on_demand(paths, save=(flag == "--ocr-save"))
     else:
         main()

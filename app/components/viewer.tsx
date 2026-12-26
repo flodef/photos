@@ -13,6 +13,9 @@ import {
   IconTrash,
   IconCloudCheck,
   IconCloudUpload,
+  IconScan,
+  IconCopy,
+  IconCheck,
 } from "@tabler/icons-react";
 import {
   dayLabel,
@@ -56,8 +59,16 @@ export function Viewer({
     albums: { id: string; title: string }[];
   } | null>(null);
   const [showInfo, setShowInfo] = useState(false);
+  const [ocr, setOcr] = useState<
+    | { state: "idle" }
+    | { state: "loading" }
+    | { state: "done"; text: string }
+    | { state: "error"; message: string }
+  >({ state: "idle" });
+  const [copied, setCopied] = useState(false);
   const [showAlbumPicker, setShowAlbumPicker] = useState(false);
   const touchX = useRef<number | null>(null);
+  const ocrId = useRef<string | null>(null);
 
   const q = shareToken ? `?s=${shareToken}` : "";
   const mediaHref = useCallback(
@@ -69,6 +80,8 @@ export function Viewer({
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setInfo(null);
+    setOcr({ state: "idle" });
+    ocrId.current = null; // invalidate any in-flight OCR from the previous photo
     fetch(`/api/media-info?id=${id}${shareToken ? `&s=${shareToken}` : ""}`)
       .then((r) => (r.ok ? r.json() : null))
       .then(setInfo);
@@ -107,6 +120,37 @@ export function Viewer({
     router.refresh();
   }
 
+  async function runOcr() {
+    ocrId.current = id;
+    setOcr({ state: "loading" });
+    setCopied(false);
+    try {
+      const res = await fetch(`/api/media/${id}/ocr`, { method: "POST" });
+      const data = await res.json().catch(() => null);
+      if (ocrId.current !== id) return; // user navigated away mid-run
+      if (!res.ok) {
+        setOcr({
+          state: "error",
+          message: data?.error ?? `erreur ${res.status}`,
+        });
+        return;
+      }
+      setOcr({ state: "done", text: data?.text ?? "" });
+    } catch {
+      if (ocrId.current === id) setOcr({ state: "error", message: "réseau indisponible" });
+    }
+  }
+
+  async function copyOcr(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // presse-papier indisponible — le texte reste sélectionnable
+    }
+  }
+
   return (
     <div
       className="fixed inset-0 z-40 flex flex-col bg-black"
@@ -140,6 +184,21 @@ export function Viewer({
               >
                 <IconLibraryPlus size={22} />
               </button>
+              {m?.kind === "photo" && (
+                <button
+                  aria-label="Extraire le texte (OCR)"
+                  title="Extraire le texte (OCR)"
+                  onClick={() => {
+                    if (ocr.state === "idle") runOcr();
+                    else setOcr({ state: "idle" });
+                  }}
+                  className={`rounded-lg p-2 hover:bg-white/10 ${
+                    ocr.state !== "idle" ? "text-primary" : ""
+                  }`}
+                >
+                  <IconScan size={22} />
+                </button>
+              )}
               <button
                 aria-label="Supprimer"
                 onClick={remove}
@@ -203,6 +262,49 @@ export function Viewer({
           </button>
         )}
       </div>
+
+      {ocr.state !== "idle" && (
+        <div className="absolute inset-x-0 bottom-0 max-h-[50%] overflow-y-auto bg-black/85 p-4 text-sm text-gray-200 backdrop-blur sm:left-auto sm:w-96 sm:rounded-tl-2xl">
+          <div className="mb-2 flex items-center gap-2">
+            <IconScan size={16} className="text-primary" />
+            <span className="font-medium">Texte extrait</span>
+            {ocr.state === "done" && ocr.text && (
+              <button
+                onClick={() => copyOcr(ocr.text)}
+                className="ml-auto flex items-center gap-1 rounded-lg bg-white/10 px-2 py-1 text-xs hover:bg-white/20"
+              >
+                {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+                {copied ? "Copié !" : "Copier"}
+              </button>
+            )}
+            <button
+              aria-label="Fermer"
+              onClick={() => setOcr({ state: "idle" })}
+              className={`${ocr.state === "done" && ocr.text ? "" : "ml-auto"} rounded-lg p-1 hover:bg-white/10`}
+            >
+              <IconX size={16} />
+            </button>
+          </div>
+          {ocr.state === "loading" && (
+            <p className="py-3 text-center text-gray-400">
+              Analyse en cours (quelques secondes)…
+            </p>
+          )}
+          {ocr.state === "error" && (
+            <p className="py-2 text-red-400">Échec de l&apos;extraction : {ocr.message}</p>
+          )}
+          {ocr.state === "done" &&
+            (ocr.text ? (
+              <pre className="whitespace-pre-wrap font-sans leading-relaxed">
+                {ocr.text}
+              </pre>
+            ) : (
+              <p className="py-2 text-gray-400">
+                Aucun texte détecté sur cette photo.
+              </p>
+            ))}
+        </div>
+      )}
 
       {showInfo && m && (
         <div className="absolute inset-x-0 bottom-0 max-h-[60%] overflow-y-auto bg-black/85 p-4 text-sm text-gray-200 backdrop-blur sm:left-auto sm:w-80 sm:rounded-tl-2xl">

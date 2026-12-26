@@ -19,9 +19,14 @@ export async function GET(req: NextRequest) {
   const conds: SQL[] = [eq(media.isPrimary, true), isNull(media.deletedAt)];
   if (
     source &&
-    ["phone", "whatsapp", "telegram", "takeout", "import"].includes(source)
+    ["phone", "whatsapp", "telegram", "takeout", "import", "documents"].includes(
+      source,
+    )
   ) {
     conds.push(eq(media.source, source as never));
+  } else {
+    // documents live in their own section — never in the main timeline
+    conds.push(sql`${media.source} <> 'documents'`);
   }
   if (cursor) {
     // composite keyset cursor "<iso>|<id>" — media sharing the exact same

@@ -1,5 +1,10 @@
 // Shared mapping between local folders and box paths (prefixes).
-export type SourceName = "phone" | "whatsapp" | "telegram" | "takeout";
+export type SourceName =
+  | "phone"
+  | "whatsapp"
+  | "telegram"
+  | "takeout"
+  | "documents";
 
 export type Root = {
   local: string;
@@ -35,6 +40,11 @@ export const ROOTS: Root[] = [
     prefix: "takeout",
     source: "takeout",
     excludeTopLevel: ["Phone", "WhatsApp", "Telegram", "Screenshots"],
+  },
+  {
+    local: "/home/flo/Documents/Scans",
+    prefix: "documents/scans",
+    source: "documents",
   },
 ];
 

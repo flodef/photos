@@ -1,5 +1,11 @@
 import { db } from "../db";
-import { media, albums, albumMedia, dupOverrides } from "../db/schema";
+import {
+  media,
+  albums,
+  albumMedia,
+  dupOverrides,
+  syncState,
+} from "../db/schema";
 import { eq, isNull, inArray, sql } from "drizzle-orm";
 import { choosePrimary, phashToHalves, hammingHalves } from "../lib/dedup";
 import { computeDeletions, WalkedRoot } from "./softdelete";
@@ -759,10 +765,12 @@ function syncThumbs(log: (msg: string) => void): void {
 // --- one-time migration (Dec 2026): album folders moved from ~/Pictures/<album>
 // to ~/Pictures/Albums/<album>. Rewrite DB paths and state keys so rows keep
 // their ids (and thumbs) instead of being soft-deleted + reindexed from scratch.
-// Guarded by a marker: the rewrite is NOT safe as a permanent rule, because a
-// folder the user later drops at ~/Pictures root would get its rows rewritten
-// to a location where no file exists.
-const REORG_MARKER = "/home/flo/.cache/photos/albums-reorg-v1.done";
+// Guarded by a marker row IN THE DATABASE (sync_state) — a local file marker
+// would wrongly skip the migration when pointing the indexer at a different
+// database (e.g. scratch test DB vs production). The rewrite is NOT safe as a
+// permanent rule: a folder the user later drops at ~/Pictures root would get
+// its rows rewritten to a location where no file exists.
+const REORG_PREFIX = "migration:albums-reorg-v1";
 
 function reorgPath(p: string): string | null {
   const parts = p.split("/");
@@ -773,8 +781,24 @@ function reorgPath(p: string): string | null {
   return ["takeout", "Albums", ...parts.slice(1)].join("/");
 }
 
+async function ensureSchema(log: (msg: string) => void): Promise<void> {
+  // idempotent DDL — self-migrates production without drizzle-kit access
+  await db.execute(
+    sql`ALTER TYPE media_source ADD VALUE IF NOT EXISTS 'documents'`,
+  );
+  await db.execute(
+    sql`ALTER TABLE media ADD COLUMN IF NOT EXISTS ocr_text text`,
+  );
+  log("schema ok");
+}
+
 async function migrateAlbumsReorg(log: (msg: string) => void): Promise<void> {
-  if (fs.existsSync(REORG_MARKER)) return;
+  const done = await db
+    .select({ prefix: syncState.prefix })
+    .from(syncState)
+    .where(eq(syncState.prefix, REORG_PREFIX))
+    .limit(1);
+  if (done.length > 0) return;
   log("running albums-reorg path migration...");
   const res: unknown = await db.execute(sql`
     UPDATE media SET path = 'takeout/Albums/' || substring(path from 9)
@@ -800,7 +824,10 @@ async function migrateAlbumsReorg(log: (msg: string) => void): Promise<void> {
     saveState(st);
     log(`migration: ${moved} state keys rewritten`);
   }
-  fs.writeFileSync(REORG_MARKER, new Date().toISOString());
+  await db
+    .insert(syncState)
+    .values({ prefix: REORG_PREFIX, lastSyncAt: new Date() })
+    .onConflictDoNothing();
   log("albums-reorg migration done");
 }
 
@@ -808,6 +835,7 @@ async function main() {
   const start = Date.now();
   log("indexer starting");
 
+  await ensureSchema(log);
   await migrateAlbumsReorg(log);
 
   // process pending deletion requests first — they delete local files,
